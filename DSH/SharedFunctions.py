@@ -187,44 +187,58 @@ def StrParse(my_string, cast_type=None):
     -------
     res : list, tuple, dict or variable type depending on the input string and cast_type
     """
-    res = my_string
-    if str(res).strip().lower() in ['none', '']:
+
+    if str(my_string).strip().lower() in ['none', '']:
         return None
-    elif (str(res)[0] in ['[','(', '{']):
-        res = ast.literal_eval(str(res))
-    if (type(res) in [list]):
-        for i in range(len(res)):
-            if (cast_type is not None):
-                if (type(res[i]) in [list]):
-                    for j in range(len(res[i])):
-                        res[i][j] = cast_type(res[i][j])
-                else:
-                    res[i] = cast_type(res[i])
+
+    res = my_string
+
+    if isinstance(res, str):
+        res = res.strip()
+
+        if (res.startswith('[') and res.endswith(']')) or (res.startswith('(') and res.endswith(')')) or (res.startswith('{') and res.endswith('}')):
+            try:
+                res = ast.literal_eval(res)
+            except (ValueError, SyntaxError):
+                # Handle space-separated values such as [15 16 17 18]
+                content = res[1:-1].strip()
+                res = content.split() if content else []
+
+    if isinstance(res, list):
+        if cast_type is not None:
+            res = [
+                [cast_type(x) for x in item]
+                if isinstance(item, list)
+                else cast_type(item)
+                for item in res
+            ]
         return res
-    elif (type(res) in [tuple]):
-        if (cast_type is not None):
-            return tuple(map(cast_type, res))
-        else:
+
+    elif isinstance(res, tuple):
+        if cast_type is not None:
+            return tuple(cast_type(x) for x in res)
+        return res
+
+    elif cast_type is bool:
+        if isinstance(res, bool):
             return res
-    elif (cast_type is bool):
-        if (type(res) is bool):
+        return str(res).strip().lower() in ['true', '1', 't', 'y', 'yes']
+
+    elif cast_type is float:
+        if isinstance(res, float):
             return res
-        else:
-            return str(my_string).strip().lower() in ['true', '1', 't', 'y', 'yes']
-    elif (cast_type is float):
-        if (type(res) is float):
-            return res
-        elif (res == 'nan'):
+        if str(res).strip().lower() == 'nan':
             return np.nan
-        else:
-            return float(my_string)
+        return float(res)
+
+    elif cast_type is None:
+        return res
+
+    elif isinstance(res, cast_type):
+        return res
+
     else:
-        if (cast_type is None):
-            return res
-        elif (type(res) is cast_type):
-            return res
-        else:
-            return cast_type(res)
+        return cast_type(res)
         
 def GetFilenameFromCompletePath(my_string):
     res = None

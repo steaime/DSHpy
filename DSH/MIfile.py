@@ -4,6 +4,10 @@ import sys
 import struct
 import collections
 import logging
+import warnings
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from DSH import Config as cf
 from DSH import SharedFunctions as sf
@@ -243,6 +247,48 @@ def WriteBinary(fname, data, data_format, hdr_list=None):
 
 def GetMetadataKeys():
     return ['filename', 'hdr_len', 'gap_bytes', 'shape', 'px_format', 'endian', 'fps', 'px_size']
+
+
+def CoarseGrainFrame(frame, bin_x, bin_y=None, return_sum_count=False):
+    """Coarse-grains one 2D frame by averaging on bin_y * bin_x adjacent pixels
+ 
+    Non-finite pixels (NaN, inf) are ignored in the averages.
+    Rows/columns beyond the last complete metapixel (bottom/right edge) are discarded.
+ 
+    Parameters
+    ----------
+    frame : 2D array (rows, columns)
+    bin_x : number of adjacent pixels averaged along x (columns)
+    bin_y : number of adjacent pixels averaged along y (rows). If None, bin_y=bin_x
+    return_sum_count : if True, return (sum, count) instead of the average, where
+        sum and count are the sum and the number of finite pixels in each metapixel.
+        This allows to accumulate exact averages (also in the presence of NaNs)
+        on many frames: average = sum(sums) / sum(counts)
+ 
+    Returns
+    -------
+    2D float64 array with shape (rows//bin_y, columns//bin_x): the average
+    (NaN for metapixels without finite pixels), or the tuple (sum, count)
+    """
+    frame = np.asarray(frame)
+    if bin_y is None:
+        bin_y = bin_x
+    ny, nx = frame.shape[0] // bin_y, frame.shape[1] // bin_x
+    blocks = frame[:ny * bin_y, :nx * bin_x].reshape(ny, bin_y, nx, bin_x)
+    if frame.dtype.kind in 'biu':
+        # integer pixels cannot be NaN: no need to check
+        s = blocks.sum(axis=(1, 3), dtype=np.float64)
+        c = np.full((ny, nx), float(bin_x * bin_y))
+    else:
+        finite = np.isfinite(blocks)
+        s = np.where(finite, blocks, 0).sum(axis=(1, 3), dtype=np.float64)
+        c = finite.sum(axis=(1, 3)).astype(np.float64)
+    if return_sum_count:
+        return s, c
+    with np.errstate(invalid='ignore', divide='ignore'):
+        return np.where(c > 0, s / c, np.nan)
+ 
+
     
 class MIfile():
     """ Class to read/write multi image file (MIfile) """
@@ -690,3 +736,187 @@ class MIfile():
             data = data.astype(_data_types[data_format])
         res += struct.pack(('%s' + data_format) % len(data), *data)
         return res
+
+
+    def _read_frame_rows(self, fh, img_idx, row0, nrows):
+        """Read nrows full-width rows of one image, starting from row0, as a 2D array
+ 
+        Thread-safe: uses the file handle fh passed as argument (opened by the caller
+        in 'rb' mode), not the handles of the MIfile object. One single read call is
+        done, and the buffer is converted with np.frombuffer (no struct.unpack)
+        """
+        img_idx, row0, nrows = int(img_idx), int(row0), int(nrows)
+        px_num = nrows * int(self.ImgWidth)
+        offset = int(self.hdrSize) + (img_idx * int(self.PxPerImg) + row0 * int(self.ImgWidth)) * int(self.PixelDepth) \
+                 + img_idx * int(self.gapBytes)
+        fh.seek(offset)
+        bytes_to_read = px_num * int(self.PixelDepth)
+        buf = fh.read(bytes_to_read)
+        if len(buf) < bytes_to_read:
+            raise IOError('MI file read error: EOF encountered when reading image #{0} (rows {1}-{2}): '
+                          '{3} instead of {4} bytes returned from file {5}'.format(
+                              img_idx, row0, row0 + nrows, len(buf), bytes_to_read, self.FileName))
+        dt = np.dtype(self.PixelDataType).newbyteorder(self.Endianness if self.Endianness else '=')
+        return np.frombuffer(buf, dtype=dt, count=px_num).reshape(nrows, int(self.ImgWidth))
+ 
+    def CoarseGrain(self, bin_x=1, bin_y=None, bin_t=1, out_path=None, zRange=None, cropROI=None,
+                    px_format='f', max_ram_gb=16.0, n_threads=None, log_every_nbins=1,
+                    metadata_filename=None):
+        """Coarse-grains the MIfile by averaging on bin_x * bin_y pixels and bin_t images
+ 
+        Every output pixel (metapixel) is the average of the stored values over the
+        bin_y*bin_x original pixels it covers and over bin_t consecutive time points
+        (non-finite pixels are ignored).
+        Images are loaded one by one, coarse-grained spatially with CoarseGrainFrame,
+        and the results are accumulated over the bin_t images of each time bin. Time bins
+        are independent, so they are split in chunks processed in parallel by n_threads
+        threads (each with its own file handle); the chunks are combined at the end.
+        The coarse-grained result (n_T x ny x nx) is kept in RAM (size is checked against
+        max_ram_gb) and written to a new MIfile, whose metadata are exported to
+        metadata_filename. The coarse-graining parameters are saved in a separate
+        section of the metadata, called 'CoarseGrain'.
+ 
+        If a bin is larger than the file dimension along that axis (ROI smaller than
+        one metapixel, image range shorter than bin_t), a warning is logged and the bin
+        size is reduced to the file dimension.
+ 
+        Parameters
+        ----------
+        bin_x : number of adjacent pixels averaged along x (columns, image width). Default 1
+        bin_y : number of adjacent pixels averaged along y (rows, image height).
+                If None (default), bin_y=bin_x
+                Pixels beyond the last complete metapixel on the right/bottom edge are discarded
+        bin_t : number of consecutive images (time points) averaged together. Default 1
+                The last incomplete bin is discarded
+        out_path : filename of the coarse-grained MIfile to be written.
+                   If None, it is generated from the filename of this MIfile
+                   (<name>_cg<ext>)
+        zRange : range of images (time points) to be coarse-grained, [min, max, step] or
+                 [min, max]. If None, all images are used.
+        cropROI : [topleftx, toplefty, width, height], restrict to a region of the image
+        px_format : pixel format of the output (default 'f': 32-bit float)
+        max_ram_gb : raise MemoryError if the coarse-grained array is larger than this
+        n_threads : number of threads. If None (default), os.cpu_count(). If 1, no threads are used
+        log_every_nbins : log a debug message every log_every_nbins time bins completed.
+                   If 0, progress messages are disabled
+        metadata_filename : filename of the exported metadata. If None, it is generated from
+                   out_path by removing the extension and adding _metadata.ini
+                   (the default for MIfile objects)
+ 
+        Returns
+        -------
+        MIfile object of the coarse-grained file (not opened), with shape (n_T, ny, nx),
+        fps = fps/(bin_t*zStep), px_size = px_size*bin_x (if bin_x!=bin_y, px_size refers
+        to the x direction). Section 'CoarseGrain' of its metadata contains: bin_x, bin_y,
+        bin_t (after eventual adaptation), zRange, ROI and frame_centers (central time of each
+        time bin, in original image units).
+        """
+        bin_x = int(bin_x)
+        bin_y = bin_x if bin_y is None else int(bin_y)
+        bin_t = int(bin_t)
+        assert bin_x >= 1 and bin_y >= 1 and bin_t >= 1, 'bin_x, bin_y and bin_t must be positive integers'
+ 
+        # ---- time axis ---------------------------------------------------------
+        z0, z1, zs = [int(v) for v in self.Validate_zRange(zRange)]
+        z_list = list(range(z0, z1, zs))
+        n_times = len(z_list)
+        if bin_t > n_times:
+            logging.warning('MIfile.CoarseGrain: selected range ({0} images) is shorter than bin_t={1}. '
+                            'bin_t set to {0}'.format(n_times, bin_t))
+            bin_t = n_times
+        n_T = n_times // bin_t
+        zr = [z0, z1, zs]
+ 
+        # ---- space axes ----------------------------------------------------------
+        roi = self.ValidateROI(None if cropROI is None else list(cropROI), replaceNone=True)
+        x0, y0, w, h = [int(v) for v in roi]
+        if bin_x > w:
+            logging.warning('MIfile.CoarseGrain: ROI width ({0} px) is smaller than bin_x={1}. '
+                            'bin_x set to {0}'.format(w, bin_x))
+            bin_x = w
+        if bin_y > h:
+            logging.warning('MIfile.CoarseGrain: ROI height ({0} px) is smaller than bin_y={1}. '
+                            'bin_y set to {0}'.format(h, bin_y))
+            bin_y = h
+        ny, nx = h // bin_y, w // bin_x
+        if bin_x != bin_y:
+            logging.warning('MIfile.CoarseGrain: bin_x != bin_y. Metadata px_size refers to the x direction')
+        row_start, n_rows, col_start, n_cols = y0, ny * bin_y, x0, nx * bin_x
+ 
+        out_dtype = _data_types[px_format]
+        size_gb = float(n_T) * ny * nx * np.dtype(out_dtype).itemsize / 1024.0**3
+        logging.debug('MIfile.CoarseGrain: output array [{0},{1},{2}], {3:.2f} GB'.format(n_T, ny, nx, size_gb))
+        if size_gb > max_ram_gb:
+            raise MemoryError('Coarse-grained array would be {0:.1f} GB > max_ram_gb={1}. '
+                              'Increase the binning, or reduce zRange/cropROI'.format(size_gb, max_ram_gb))
+ 
+        if out_path is None:
+            base, ext = os.path.splitext(self.FileName)
+            out_path = base + '_cg' + ext
+        if metadata_filename is None:
+            metadata_filename = os.path.splitext(out_path)[0] + '_metadata.ini'
+ 
+        # ---- coarse-graining: chunks of time bins processed in parallel --------------
+        if n_threads is None:
+            n_threads = os.cpu_count() or 1
+        n_threads = max(1, min(int(n_threads), n_T))
+        # more chunks than threads, for better load balancing
+        chunks = [c for c in np.array_split(np.arange(n_T), min(n_T, n_threads * 4)) if len(c) > 0]
+ 
+        counter = {'done': 0}
+        lock = threading.Lock()
+ 
+        def _process_chunk(bins):
+            res = np.empty((len(bins), ny, nx), dtype=np.float64)
+            with open(self.FileName, 'rb') as fh:   # own file handle: thread-safe
+                for k, b in enumerate(bins):
+                    acc_sum = np.zeros((ny, nx))
+                    acc_cnt = np.zeros((ny, nx))
+                    for z in z_list[b * bin_t:(b + 1) * bin_t]:
+                        rows = self._read_frame_rows(fh, z, row_start, n_rows)
+                        s, c = CoarseGrainFrame(rows[:, col_start:col_start + n_cols], bin_x, bin_y,
+                                                return_sum_count=True)
+                        acc_sum += s
+                        acc_cnt += c
+                    with np.errstate(invalid='ignore', divide='ignore'):
+                        res[k] = np.where(acc_cnt > 0, acc_sum / acc_cnt, np.nan)
+                    if log_every_nbins > 0:
+                        with lock:
+                            counter['done'] += 1
+                            if counter['done'] % log_every_nbins == 0:
+                                logging.debug('MIfile.CoarseGrain: time bin {0}/{1} done'.format(counter['done'], n_T))
+            return bins[0], res
+ 
+        cg = np.full((n_T, ny, nx), np.nan, dtype=out_dtype)
+        if n_threads == 1:
+            results = [_process_chunk(c) for c in chunks]
+            for b0, res in results:
+                cg[b0:b0 + len(res)] = res
+        else:
+            with ThreadPoolExecutor(max_workers=n_threads) as ex:
+                for b0, res in ex.map(_process_chunk, chunks):
+                    cg[b0:b0 + len(res)] = res   # combine chunks
+ 
+        # ---- metadata (all within Config) and export --------------------------------
+        out_config = cf.Config()
+        out_config.Update(self.MetaData, section='MIfile')
+        out_config.Update({'hdr_len': 0, 'gap_bytes': 0, 'endian': '',
+                           'shape': [n_T, ny, nx],
+                           'px_format': px_format,
+                           'fps': self.GetFPS() / (bin_t * zs),
+                           'px_size': self.GetPixelSize() * bin_x}, section='MIfile')
+        out_config.AddSection('CoarseGrain',
+                              {'bin_x': bin_x, 'bin_y': bin_y, 'bin_t': bin_t,
+                               'zRange': zr, 'ROI': [x0, y0, w, h],
+                               'frame_centers': [float(z0 + (j * bin_t + (bin_t - 1) / 2.0) * zs) for j in range(n_T)]})
+        for fname in [out_path, metadata_filename]:
+            out_dir = os.path.dirname(fname)
+            if len(out_dir) > 0:
+                os.makedirs(out_dir, exist_ok=True)
+        out_config.Export(metadata_filename)
+ 
+        out_mi = MIfile(out_path, metadata_filename)
+        out_mi.WriteData(cg, closeAfter=True)
+        logging.debug('MIfile.CoarseGrain: coarse-grained MIfile written to ' + str(out_path))
+        return out_mi
+ 

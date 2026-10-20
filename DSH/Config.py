@@ -238,6 +238,35 @@ class Config():
         else:
             return []
 
+    def Update(self, other, section=None):
+        """Updates configuration with the content of another Config object or of a dictionary
+        Mirrors dict.update(): existing keys are overwritten, new keys (and new sections)
+        are added, all other entries are left untouched.
+        """
+        if isinstance(other, Config):
+            sections = other.GetSections() if section is None else [section]
+            for sect_name in sections:
+                if other.HasSection(sect_name):
+                    self.Import(other.ToDict(section=sect_name), section_name=sect_name)
+                else:
+                    logging.warning('Config.Update(): section "' + str(sect_name) +
+                                    '" not found in input Config. Available sections: ' + str(other.GetSections()))
+        else:
+            self.Import(other, section_name=section)
+
+    def AddSection(self, section_name, section_dict, overwrite=False):
+        """Adds a new section, importing all entries of a dictionary as its options
+        """
+        if self.config.has_section(section_name):
+            if overwrite:
+                self.config.remove_section(section_name)
+            else:
+                raise ValueError('Config.AddSection(): section "' + str(section_name) +
+                                 '" already exists. Use Update() to modify it, or overwrite=True to replace it')
+        self.config.add_section(section_name)
+        for key in section_dict.keys():
+            self.config.set(section_name, key, str(section_dict[key]))
+
     def RenameSection(self, SectionTo, SectionFrom=None):
         if SectionFrom is not None:
             if (self.config.has_section(SectionFrom)):
