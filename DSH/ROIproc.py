@@ -227,7 +227,14 @@ def ROIAverage(image, ROImask, boolMask=False, weights=None, norm=None, masknans
                 ROIboolMask = [ROImask==b for b in range(nbins)]
             else:
                 ROIboolMask = [ROImask[rbb[b][0]:rbb[b][2],rbb[b][1]:rbb[b][3]]==b for b in range(nbins)]
-        
+
+    # Integer pixels (e.g. uint8) multiplied by weights or passed to evalFunc (e.g. squared) would wrap around
+    if (weights is not None or evalFunc is not None):
+        image = sf.AsFloatIfInteger(image)
+    if np.dtype(dtype).kind in 'iu' and np.dtype(dtype).itemsize < 8:
+        sf.WarnOverflowRisk('ROIAverage: accumulator dtype {0} may overflow when summing many pixels. '
+                            'Use dtype=float (default)'.format(np.dtype(dtype)))
+
     use_weights = (weights is not None or masknans)
     if weights is None and use_weights:
         if (image.ndim > 2):
@@ -656,6 +663,8 @@ def CalcCrosscorrMatrix(Image, Reference, SearchRange=1, SearchROI=None, Validat
     - Xcorr:        cross-correlation matrix.
     '''
     MaximizeReference = (SearchROI is None)
+    # products and squares of integer pixels (e.g. uint8) would silently wrap around
+    Image, Reference = sf.AsFloatIfInteger(Image), sf.AsFloatIfInteger(Reference)
     if (ValidateInput):
         im_shape = Image.shape
         SearchRange = ValidateShiftRange(SearchRange, im_shape, SearchROI)
@@ -1692,10 +1701,10 @@ class ROIproc():
                                                      norm=self.ROI_maskSizes, BoundingBoxes=use_bb)
                 else:
                     if (stack1[i]==stack2[i]):
-                        AvgRes[i], NormList = ROIAverage(np.square(self.GetImage(stack1[i], buffer=imgs)), self.ROI_masks_crop, boolMask=True, 
+                        AvgRes[i], NormList = ROIAverage(np.square(self.GetImage(stack1[i], buffer=imgs), dtype=np.float64), self.ROI_masks_crop, boolMask=True, 
                                                          norm=self.ROI_maskSizes, BoundingBoxes=use_bb)
                     else:
-                        AvgRes[i], NormList = ROIAverage(np.multiply(self.GetImage(stack1[i], buffer=imgs), self.GetImage(stack2[i], buffer=imgs)), 
+                        AvgRes[i], NormList = ROIAverage(np.multiply(self.GetImage(stack1[i], buffer=imgs), self.GetImage(stack2[i], buffer=imgs), dtype=np.float64),
                                                          self.ROI_masks_crop, boolMask=True, norm=self.ROI_maskSizes, BoundingBoxes=use_bb)
                     if (self.DebugMode):
                         if (np.any(AvgRes[i]<0)):
@@ -1703,7 +1712,7 @@ class ROIproc():
                             logging.warn('Negative cross product value (image1: {0}, image2: {1}, ROI{2} avg: {3})'.format(stack1[i], stack2[i], min_idx, 
                                                                                                                            AvgRes[i][min_idx]))
                             logging.debug('   >>> Debug output for ROIAverage function:\n'
-                                          + str(ROIAverage(np.multiply(self.GetImage(stack1[i], buffer=imgs), self.GetImage(stack2[i], buffer=imgs)), 
+                                          + str(ROIAverage(np.multiply(self.GetImage(stack1[i], buffer=imgs), self.GetImage(stack2[i], buffer=imgs), dtype=np.float64), 
                                                            self.ROI_masks_crop, boolMask=True, norm=self.ROI_maskSizes, BoundingBoxes=use_bb, debug=True)))
         else:
             if imgs is None:
@@ -1721,14 +1730,14 @@ class ROIproc():
             elif np.array_equal(stack1, stack2):
                 if self.DebugMode:
                     logging.debug('Equal stacks provided: averaging squared single images')
-                cur_stack = np.square(imgs[stack1])
+                cur_stack = np.square(imgs[stack1], dtype=np.float64)
             else:
                 if self.DebugMode:
                     if len(stack2) < 100:
                         logging.debug('Second stack ({0} indexes): {1}'.format(len(stack2), stack2))
                     else:
                         logging.debug('Second stack ({0} indexes): [{1},{2},...,{3},{4}]'.format(len(stack2), stack2[0], stack2[1], stack2[-2], stack2[-1]))
-                cur_stack = np.multiply(imgs[stack1], imgs[stack2])
+                cur_stack = np.multiply(imgs[stack1], imgs[stack2], dtype=np.float64)
             if self.DebugMode:
                 logging.debug('ROIproc.ROIaverageProduct averaging stack1=' + str(stack1) + ' and stack2=' + str(stack2) + ' in debug mode...')
                 AvgRes, NormList = ROIAverage(cur_stack, self.ROI_masks_crop, boolMask=True, norm=self.ROI_maskSizes, BoundingBoxes=use_bb, debug=True)

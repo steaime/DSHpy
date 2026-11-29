@@ -74,7 +74,7 @@ class Kernel():
         _shape   = sf.StrParse(dict_source['shape'], int)
         _type    = str(dict_source['type'])
         _padding = sf.StrParse(dict_source['padding'], bool)
-        if (_type=='Gauss'):
+        if (_type.lower()=='gauss'):
             assert 'sigma' in dict_source, 'Gaussian kernel dict missing sigma key'
             _params = {'sigma':sf.StrParse(dict_source['sigma'], float)}
         else:
@@ -106,8 +106,13 @@ class Kernel():
         convolve_kwargs : dict with additional parameters to be passed to scipy.signal.convolve2d
         """
         
-        assert kernel_type in ['Gauss', 'flat'], 'Kernel type "' + str() + '" not supported'
-        
+        # Type names are case-insensitive ('Flat', 'flat', 'gauss', ...); stored as 'Gauss' or 'flat'
+        _types = {'gauss': 'Gauss', 'flat': 'flat'}
+        assert str(kernel_type).lower() in _types, 'Kernel type "' + str(kernel_type) + '" not supported'
+        kernel_type = _types[str(kernel_type).lower()]
+        # copy, so that the (mutable) default argument and the caller's dict are never modified
+        convolve_kwargs = dict(convolve_kwargs)
+
         self.Type = kernel_type
         self.Shape = sf.CheckIterableVariable(shape, n_dim, cast_type=int)
         self.Dimensions = n_dim
@@ -151,7 +156,7 @@ class Kernel():
         
         assert self.Type is not None, 'Kernel not initialized'
         
-        if (self.Type=='Flat'):
+        if (self.Type=='flat'):
             kerND = np.ones(self.Shape)
         else:
             coords = []

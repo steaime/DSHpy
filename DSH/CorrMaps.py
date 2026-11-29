@@ -60,9 +60,10 @@ class CorrMaps():
         self.CalcImageIndexes()
         self.cropROI = self.MIinput.ValidateROI(cropROI)
         if (self.cropROI is None):
-            self.inputShape = [len(self.UniqueIdx), self.MIinput.ImageHeight(), self.MIinput.ImageWidth()]
+            # cast to int: MIfile sizes are np.uint64, and uint64 - int gives float64
+            self.inputShape = [len(self.UniqueIdx), int(self.MIinput.ImageHeight()), int(self.MIinput.ImageWidth())]
         else:
-            self.inputShape = [len(self.UniqueIdx), self.cropROI[3],self.cropROI[2]]
+            self.inputShape = [len(self.UniqueIdx), int(self.cropROI[3]), int(self.cropROI[2])]
         self.Kernel = convKernel
         if (convKernel.Padding):
             self.outputShape = [self.imgNumber, self.inputShape[1], self.inputShape[2]]
@@ -234,7 +235,11 @@ class CorrMaps():
             if not silent:
                 print('     ...lag ' + str(self.lagList[lidx]) + ' will have shape ' + str(CorrMap.shape))
             for tidx in range(cmap_shape[0]):
-                if tidx < CorrMap.shape[0]:
+                if tidx < CorrMap.shape[0] and self.imgIdx[save_tList[tidx],lidx,1] < 0:
+                    # t+tau is beyond the last image: no correlation can be computed
+                    # (index -1 must not be used as a Python index, it would pick the last image)
+                    CorrMap[tidx] = np.nan
+                elif tidx < CorrMap.shape[0]:
                     CorrMap[tidx] = signal.convolve2d(np.multiply(Intensity[self.imgIdx[save_tList[tidx],lidx,0]], Intensity[self.imgIdx[save_tList[tidx],lidx,1]]),\
                                                       ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
                     if (self.Kernel.Padding):

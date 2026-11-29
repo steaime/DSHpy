@@ -1,0 +1,114 @@
+"""Tests for DSH.ROIproc: masks, ROI averages and drift (cross-correlation peak) detection."""
+import numpy as np
+import pytest
+
+from DSH import ROIproc as RP
+from DSH import SharedFunctions as sf
+
+from conftest import make_speckle
+
+
+def cartesian_grid(shape):
+    rows, cols = np.meshgrid(np.arange(shape[0]), np.arange(shape[1]), indexing='ij')
+    return [rows, cols]
+
+
+def test_generate_masks_rectangles():
+    grid = cartesian_grid((10, 12))
+    # [c0, c1, dc0, dc1] centered coordinates, half-open intervals
+    masks = RP.GenerateMasks([[2, 3, 4, 2], [7, 8, 2, 6]], grid)
+    assert masks.shape == (2, 10, 12)
+    assert masks[0].sum() == 4 * 2
+    assert masks[0][0:4, 2:4].all()
+    assert masks[1].sum() == 2 * 6
+
+
+def test_generate_masks_common_mask():
+    grid = cartesian_grid((6, 6))
+    common = np.zeros((6, 6), dtype=int)
+    common[:, :3] = 1
+    masks = RP.GenerateMasks([[3, 3, 6, 6]], grid, common_mask=common)
+    assert masks[0].sum() == 18
+
+
+def test_mask_coords_from_boundaries():
+    specs = RP.MaskCoordsFromBoundaries([0, 2, 4], [10, 20])
+    # 2 intervals along c0 x 1 interval along c1
+    np.testing.assert_allclose(specs, [[1, 15, 2, 10], [3, 15, 2, 10]])
+
+
+def test_roi_average_matches_numpy(rng):
+    img = rng.random((10, 12))
+    masks = np.zeros((2, 10, 12), dtype=int)
+    masks[0, :5] = 1
+    masks[1, 5:, 6:] = 1
+    int_mask = RP.BinaryToIntegerMask(masks)
+    res, norm = RP.ROIAverage(img, int_mask)
+    np.testing.assert_allclose(res[0], img[:5].mean())
+    np.testing.assert_allclose(res[1], img[5:, 6:].mean())
+    np.testing.assert_array_equal(norm, [60, 30])
+
+
+@pytest.mark.parametrize('shift', [(0, 0), (3, -2), (-4, 5)])
+def test_crosscorr_peak_finds_integer_shift(rng, shift):
+    """A rigidly translated speckle image: the cross-correlation peak sits at the shift."""
+    ref = make_speckle((96, 96), 3.0, rng)
+    dy, dx = shift
+    img = np.roll(ref, (dy, dx), axis=(0, 1))
+    res = RP.FindCrosscorrPeak(img, ref, SearchRange=8)
+    xpeak, ypeak = res[0], res[1]
+    assert abs(abs(xpeak) - abs(dx)) < 0.3 and abs(abs(ypeak) - abs(dy)) < 0.3
+    # sign convention is consistent between the two axes
+    if dx != 0 and dy != 0:
+        assert np.sign(xpeak) * np.sign(dx) == np.sign(ypeak) * np.sign(dy)
+
+
+# ---------------------------------------------------------------- integer pixels
+
+def test_crosscorr_matrix_uint8_matches_float(rng):
+    """Squares and products of uint8 images must not wrap around."""
+    ref = np.clip(make_speckle((48, 48), 3.0, rng) * 80, 0, 255)
+    img = np.roll(ref, (1, 2), axis=(0, 1))
+    res_float = RP.CalcCrosscorrMatrix(img, ref, SearchRange=3)
+    res_u8 = RP.CalcCrosscorrMatrix(img.astype(np.uint8), ref.astype(np.uint8), SearchRange=3)
+    res_ref = RP.CalcCrosscorrMatrix(np.floor(img), np.floor(ref), SearchRange=3)
+    np.testing.assert_allclose(res_u8, res_ref, rtol=1e-10)
+    np.testing.assert_allclose(res_u8, res_float, atol=0.05)
+
+
+def test_roi_average_eval_func_on_uint8():
+    img = np.full((4, 4), 200, dtype=np.uint8)
+    mask = np.zeros((4, 4), dtype=int)
+    res, _ = RP.ROIAverage(img, mask, evalFunc=np.square)
+    assert res[0] == pytest.approx(40000)
+
+
+def test_roi_average_warns_on_small_integer_accumulator():
+    with pytest.warns(sf.IntegerOverflowWarning):
+        RP.ROIAverage(np.ones((4, 4), dtype=np.uint8), np.zeros((4, 4), dtype=int), dtype=np.int16)
+
+
+@pytest.mark.parametrize('no_buffer', [False, True])
+def test_roi_average_product_uint8(write_mifile, rng, no_buffer):
+    """<I^2> and <I(t1) I(t2)> from an 8-bit MIfile equal the float computation."""
+    data = (rng.random((3, 20, 24)) * 255).astype(np.uint8)
+    mi = write_mifile(data, px_format='B')
+    masks = np.zeros((2, 20, 24), dtype=bool)
+    masks[0, :10] = True
+    masks[1, 10:, 12:] = True
+    rp = RP.ROIproc(mi, masks)
+    sq = rp.ROIaverageProduct(stack1=[0, 1], stack2=[0, 1], no_buffer=no_buffer)
+    cross = rp.ROIaverageProduct(stack1=[0, 1], stack2=[1, 2], no_buffer=no_buffer)
+    d = data.astype(np.float64)
+    for r in range(2):
+        np.testing.assert_allclose(sq[0, r], np.mean(d[0][masks[r]] ** 2))
+        np.testing.assert_allclose(cross[1, r], np.mean(d[1][masks[r]] * d[2][masks[r]]))
+
+
+def test_subpixel_peak_paraboloid():
+    yy, xx = np.mgrid[0:9, 0:9]
+    x0, y0 = 4.3, 3.8
+    m = -((xx - x0) ** 2 + (yy - y0) ** 2)
+    xp, yp, h = RP.FindSubpixelPeak(m, Method='paraboloid')
+    assert xp == pytest.approx(x0, abs=1e-6)
+    assert yp == pytest.approx(y0, abs=1e-6)

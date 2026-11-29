@@ -1,0 +1,58 @@
+# DSHpy test suite
+
+Automated tests built on [pytest](https://docs.pytest.org). All data are generated
+synthetically in temporary folders, so the suite runs in a few seconds and needs no
+experimental dataset (a couple of tests also read the small samples in `DSH/test/`).
+
+## Running
+
+From the repository root, in an environment with numpy, scipy and pytest:
+
+```powershell
+python -m pytest
+```
+
+Useful variants:
+
+```powershell
+python -m pytest tests/test_mifile.py          # one file
+python -m pytest -k corrmaps                   # tests whose name matches
+python -m pytest -x -vv                        # stop at first failure, verbose
+```
+
+If the `DSH` conda env has no pytest: `conda install -n DSH pytest`.
+
+## What is covered
+
+| File | Module(s) | What is checked |
+|---|---|---|
+| `test_mifile.py` | `MIfile` | write/read round-trip for 8/16-bit, float, double; crop ROI and z-range; header and gap bytes; export; merge; coarse-graining (with NaNs) against a numpy reference |
+| `test_kernel_corrmaps.py` | `Kernel`, `CorrMaps` | kernel normalization/symmetry; convolution edge normalization; correlation maps on synthetic speckle: identical frames give 1, independent speckles give ~0, intensity rescaling is irrelevant, contrast d0 ~ 1; reload from `CorrMapsConfig.ini` |
+| `test_models.py` | `VelMaps`, `SALS`, `PostProcFunctions` | g2-1 models for parabolic/affine profiles (limits, q-scaling); LUT inversion round-trip; multilag displacements; r -> q conversion (small-angle limit, Snell); stretched-exponential fits recover known relaxation times, exponents and baselines |
+| `test_roiproc.py` | `ROIproc` | mask generation; ROI averages; drift detection recovers a known speckle translation; sub-pixel peak finder |
+| `test_utils.py` | `SharedFunctions`, `Config` | string parsing, range validation, angle wrapping, file search, ini import/export |
+
+`conftest.py` holds the shared fixtures: `make_speckle()` (fully developed speckle via a
+low-pass filtered complex Gaussian field), `write_mifile` (array -> MIfile in a temp
+folder) and a seeded random generator, so results are reproducible.
+
+## Overflow warnings
+
+MIfiles return pixels in their native type (uint8 for 8-bit images), and the package
+raises `DSH.SharedFunctions.IntegerOverflowWarning` where integer overflow is possible.
+`pytest.ini` hides the expected "native type" warning raised when fixtures open 8-bit
+files; the warnings themselves are checked with `pytest.warns` in `test_mifile.py`.
+
+## Known bugs (`xfail`)
+
+Use `@pytest.mark.xfail(strict=True, reason=...)` to document a bug that is found but not
+yet fixed (there are none at the moment; the four bugs found when the suite was written
+are fixed and their tests, marked "Regression", now pass). They are reported as `XFAIL`, not as failures. Once a bug is fixed the test
+starts passing, and `strict=True` turns that into a failure, reminding you to remove
+the marker.
+
+## Adding a test
+
+Write a function whose name starts with `test_` in a file `tests/test_*.py`, and use
+plain `assert` or `numpy.testing`. Prefer synthetic inputs with a known answer (e.g. a
+speckle pattern shifted by a known amount) over real data.

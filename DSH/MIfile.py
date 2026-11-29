@@ -16,6 +16,20 @@ _data_depth = {'b':1, 'B':1, '?':1, 'h':2, 'H':2, 'i':4, 'I':4, 'f':4, 'd':8}
 _data_types = {'b':np.int8, 'B':np.uint8, '?':bool, 'h':np.int16, 'H':np.uint16, 'i':np.int32, 'I':np.uint32, 'f':np.float32, 'd':np.float64}
 
 
+def _native_dtype(px_format, endian=''):
+    """numpy dtype of the pixels stored with given format and endianness ('', '<', '>')"""
+    return np.dtype(_data_types[px_format]).newbyteorder(endian if endian else '=')
+
+
+def _warn_integer_pixels(px_format, stacklevel=4):
+    """Warns that integer pixels are returned with their native type.
+    The message is constant, so that Python shows it only once per calling location."""
+    if np.dtype(_data_types[px_format]).kind in 'iu':
+        sf.WarnOverflowRisk('Integer pixels are returned with their native type (e.g. uint8 for px_format "B"): '
+                            'products, squares, sums and subtractions of these arrays silently wrap around on overflow. '
+                            'Cast them first, e.g. img.astype(float) or DSH.SharedFunctions.AsFloatIfInteger(img)', stacklevel)
+
+
 def MergeMIfiles(MergedFileName, MIfileList, MergedMetadataFile=None, MergeAxis=0, MoveAxes=[], FinalShape=None):
     """Merge multiple image files into one image file
     
@@ -216,8 +230,12 @@ def ReadBinary(fname, shape, px_format, offset=0, endian=''):
         with open(fname, 'rb') as fraw:
             num_read_vals = int(np.prod(shape))
             fraw.seek(offset)
-            res = np.asarray(struct.unpack((endian + '%s' + px_format) % num_read_vals,\
-                                           fraw.read(num_read_vals*_data_depth[px_format]))).reshape(shape)
+            buf = fraw.read(num_read_vals*_data_depth[px_format])
+            if len(buf) < num_read_vals*_data_depth[px_format]:
+                raise IOError('DSH.MIfile.ReadBinary: EOF encountered reading {0} values from {1}'.format(num_read_vals, fname))
+            # native pixel type (e.g. uint8 for 'B'); copy() to return a writable array
+            res = np.frombuffer(buf, dtype=_native_dtype(px_format, endian), count=num_read_vals).reshape(shape).copy()
+            _warn_integer_pixels(px_format, stacklevel=4)
             return res
     else:
         logging.warn('DSH.MIfile.ReadBinary WARNING: binary file {0} not found. None returned'.format(fname))
@@ -240,9 +258,9 @@ def WriteBinary(fname, data, data_format, hdr_list=None):
         for elem in hdr_list:
             buf += struct.pack(elem)
         fwrite.write(buf)
-    buf = bytes()
-    data = data.flatten().astype(_data_types[data_format])
-    fwrite.write(struct.pack(('%s' + data_format) % len(data), *data))
+    sf.CheckCastOverflow(data, _data_types[data_format],
+                         context='MIfile.WriteBinary({0}, px_format={1})'.format(os.path.basename(str(fname)), data_format))
+    fwrite.write(np.asarray(data).ravel().astype(_data_types[data_format]).tobytes())
     fwrite.close()
 
 def GetMetadataKeys():
@@ -550,6 +568,8 @@ class MIfile():
     def WriteData(self, data_arr, closeAfter=True, appendMode=False):
         """Write data to file
         """
+        sf.CheckCastOverflow(data_arr, _data_types[self.PixelFormat],
+                             context='MIfile.WriteData({0}, px_format={1})'.format(os.path.basename(str(self.FileName)), self.PixelFormat))
         self.OpenForWriting(appendMode=appendMode)
         nelems = sf.IterableShape(data_arr)
         if (nelems > self.MaxBufferSize):
@@ -681,6 +701,9 @@ class MIfile():
             self.Endianness = ''
         self.PixelDepth = _data_depth[self.PixelFormat]
         self.PixelDataType = _data_types[self.PixelFormat]
+        # Only for files that will be read, i.e. with existing data
+        if self.FileName is not None and os.path.isfile(str(self.FileName)):
+            _warn_integer_pixels(self.PixelFormat, stacklevel=5)
         self.FPS = self.MetaData.Get('MIfile', 'fps', 1.0, float)
         self.PixelSize = self.MetaData.Get('MIfile', 'px_size', 1.0, float)
 
@@ -711,31 +734,29 @@ class MIfile():
         if (seek_pos is not None):
             if self.debugMode:
                 if (seek_pos >= 0 and seek_pos < self.CountBytes()):
-                    seek_res = self.ReadFileHandle.seek(np.uint64(seek_pos))
+                    seek_res = self.ReadFileHandle.seek(int(seek_pos))
                 else:
                     raise IOError('Invalid seek posision: {0}'.format(seek_pos))
             else:
-                self.ReadFileHandle.seek(seek_pos)
+                # int(): offsets mixing np.uint64 and int are computed as float64
+                self.ReadFileHandle.seek(int(seek_pos))
         px_num = int(px_num)
-        bytes_to_read = px_num * self.PixelDepth
-        fileContent = self.ReadFileHandle.read(bytes_to_read)
-        if len(fileContent) < bytes_to_read:
+        bytes_to_read = px_num * int(self.PixelDepth)
+        # Read directly into an array with the native pixel type (e.g. uint8 for 8-bit images)
+        res = np.empty(px_num, dtype=_native_dtype(self.PixelFormat, self.Endianness))
+        bytes_read = self.ReadFileHandle.readinto(memoryview(res).cast('B'))
+        if bytes_read < bytes_to_read:
             raise IOError('MI file read error: EOF encountered when reading image stack starting from seek offset ' + str(seek_pos) +\
-                          ': ' + str(len(fileContent)) + ' instead of ' + str(bytes_to_read) + ' bytes (' + str(px_num) +\
+                          ': ' + str(bytes_read) + ' instead of ' + str(bytes_to_read) + ' bytes (' + str(px_num) +\
                           ' pixels) returned from file ' + str(self.ReadingFileName))
-        # get data type from the depth in bytes
-        struct_format = (self.Endianness + '%s' + self.PixelFormat) % px_num
-        # unpack data structure in a tuple (than converted into 1D array) of numbers
-        return np.asarray(struct.unpack(struct_format, fileContent))
+        return res
     
     def _imgs_to_bytes(self, data, data_format, do_flatten=True):
-        res = bytes()
+        # Same bytes as struct.pack with native byte order, but without a Python object per pixel
+        data = np.asarray(data)
         if do_flatten:
-            data = data.flatten().astype(_data_types[data_format])
-        else:
-            data = data.astype(_data_types[data_format])
-        res += struct.pack(('%s' + data_format) % len(data), *data)
-        return res
+            data = data.ravel()
+        return data.astype(_data_types[data_format]).tobytes()
 
 
     def _read_frame_rows(self, fh, img_idx, row0, nrows):

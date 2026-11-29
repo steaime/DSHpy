@@ -9,7 +9,72 @@ import numpy as np
 import collections
 import collections.abc
 import ast
+import warnings
 from pathlib import Path
+
+
+class IntegerOverflowWarning(RuntimeWarning):
+    """Warns that integer (or reduced-precision) arithmetic or casting may overflow.
+
+    MIfiles return pixels in their native type (e.g. uint8 for 8-bit images), and numpy
+    integer arithmetic silently wraps around (e.g. np.uint8(200)*np.uint8(200) == 64).
+    To silence these warnings:
+        warnings.filterwarnings('ignore', category=DSH.SharedFunctions.IntegerOverflowWarning)
+    """
+    pass
+
+
+def WarnOverflowRisk(msg, stacklevel=3):
+    """Issue an IntegerOverflowWarning (by default pointing at the caller of the calling function)"""
+    warnings.warn(msg, IntegerOverflowWarning, stacklevel=stacklevel)
+
+
+def AsFloatIfInteger(arr, dtype=np.float64):
+    """Returns arr cast to float if it has an integer or bool dtype, unchanged otherwise.
+
+    Use it before squaring, multiplying or subtracting raw pixel data: native
+    integer pixel types (e.g. uint8, uint16) silently wrap around on overflow.
+    """
+    arr = np.asarray(arr)
+    if arr.dtype.kind in 'biu':
+        return arr.astype(dtype)
+    return arr
+
+
+def CheckCastOverflow(data, target_dtype, context='', stacklevel=4):
+    """Warns (IntegerOverflowWarning) if casting data to target_dtype would overflow.
+
+    Integer targets: values outside the representable range wrap around, and NaN/inf
+    have no integer representation. Float targets: finite values larger than the
+    target maximum become inf. Nothing is checked if the cast is always safe.
+
+    Returns True if a risk was detected, False otherwise.
+    """
+    src = np.asarray(data)
+    target = np.dtype(target_dtype)
+    if src.size == 0 or target.kind == 'b' or np.can_cast(src.dtype, target, casting='safe'):
+        return False
+    prefix = (context + ': ') if context else ''
+    if target.kind in 'iu' and src.dtype.kind in 'biuf':
+        if src.dtype.kind == 'f':
+            finite = np.isfinite(src)
+            if not np.all(finite):
+                WarnOverflowRisk('{0}{1} NaN/inf values cast to integer type {2}: their stored value is undefined'.format(
+                    prefix, np.sum(~finite), target), stacklevel)
+                return True
+        info = np.iinfo(target)
+        mn, mx = np.min(src), np.max(src)
+        if mn < info.min or mx > info.max:
+            WarnOverflowRisk('{0}values in range [{1}, {2}] do not fit in {3} (range [{4}, {5}]): '
+                             'out-of-range values will wrap around'.format(prefix, mn, mx, target, info.min, info.max), stacklevel)
+            return True
+    elif target.kind == 'f' and src.dtype.kind in 'iuf':
+        finite = src[np.isfinite(src)] if src.dtype.kind == 'f' else src
+        if finite.size > 0 and np.max(np.abs(finite)) > np.finfo(target).max:
+            WarnOverflowRisk('{0}values up to {1} exceed the maximum of {2}: they will become inf'.format(
+                prefix, np.max(np.abs(finite)), target), stacklevel)
+            return True
+    return False
     
 
 def AllIntInStr(my_string):
@@ -55,6 +120,9 @@ def LastFloatInStr(my_string):
         return None
     
 def BisectSorted(arr, x, lo=0, hi=None):
+    if hi is None:
+        # bisect.bisect only accepts hi=None from Python 3.10 on
+        hi = len(arr)
     if arr[-1] > arr[0]:
         return bisect.bisect(arr, x, lo=lo, hi=hi)
     else:
