@@ -2,6 +2,9 @@ import os
 import numpy as np
 import collections
 import logging
+import warnings
+import tempfile
+
 from DSH import Config as cf
 from DSH import MIfile as MI
 from DSH import SharedFunctions as sf
@@ -31,6 +34,151 @@ def LoadFolder(mi_folder, config_fname, config_section='MIfile', mi_prefix='', m
     all_mi_fnames = sf.FindFileNames(mi_folder, Prefix=mi_prefix, Ext=mi_ext, Sort=mi_sort, AppendFolder=True)
     mi_stack = MIstack(MIfiles=all_mi_fnames, MetaData=config_fname, MetaDataSection=config_section, Load=True, OpenFiles=open_mifiles, StackType=stack_type)
     return mi_stack
+
+
+
+def _SelectLagIndexes(stack, idx_list=None, excludeIdxs=[]):
+    """Sorted list of valid lag indexes of a stack, restricted to idx_list and without excludeIdxs.
+ 
+    MIstack.LoadFiles() gets each lag index from the last integer in the MIfile filename:
+    if that fails, the index is None, which cannot be sorted or used as a lag.
+    Such files are ignored here, with one logging.warning for each of them.
+    """
+    if idx_list is None:
+        idx_list = stack.IdxList
+    # one warning for every MIfile that is dropped because its lag index is None
+    if (None in idx_list) and (None not in excludeIdxs):
+        fnames = stack.GetFilename()
+        for pos, idx in enumerate(stack.IdxList):
+            if idx is None:
+                logging.warning('MIstack: no lag index could be read from the filename of MIfile #{0} ({1}). '
+                                'This MIfile is ignored'.format(pos, fnames[pos]))
+    valid = (set(idx_list) & set(stack.IdxList)) - set(excludeIdxs)
+    return sorted(i for i in valid if i is not None)
+ 
+ 
+def Export(mi_path, metadata_filename, stack=None, data=None, idx_list=None,
+           zRange=None, cropROI=None, excludeIdxs=[], mi_prefix='', mi_ext='.dat',
+           merge=False, metadata=None, extra_sections=None):
+    """Export a MIstack (or a 4D array) to new binary file(s) and metadata file
+ 
+    Exactly one of `stack` and `data` must be given.
+ 
+    Parameters
+    ----------
+    mi_path : if merge is False: destination folder (created if needed), where one
+                  MIfile per lag index is written, named
+                  mi_prefix + zero-padded lag index + mi_ext
+                  (lag indexes are preserved: the folder can be reloaded with LoadFolder)
+              if merge is True: filename of the single binary file to be written
+    metadata_filename : filename of the exported metadata (shared by all files)
+    stack : MIstack to be exported. Every MIfile is cropped in time (zRange)
+            and/or space (cropROI) and written to disk (one MIfile in RAM at a time)
+    data : 4D array [len(idx_list), n_images, height, width] to be exported instead of a stack.
+           In this case idx_list is mandatory (lag index of each element along axis 0)
+           and zRange, cropROI and excludeIdxs are ignored. Metadata are generated
+           from the array shape plus the entries of `metadata`
+           (pixel format defaults to 'f' if 'px_format' is not in metadata)
+    idx_list : if stack: lag indexes to be exported (None: all of stack.IdxList)
+    zRange : (stack only) range of images to be exported. If None, all images
+    cropROI : (stack only) ROI to be exported. If None, full images
+    excludeIdxs : (stack only) lag indexes not to be exported
+    mi_prefix, mi_ext : prefix and extension (without digits) of exported filenames
+              (only used if merge is False)
+    merge : if False (default), export one binary file per MIfile (per lag index).
+            If True, concatenate all MIfiles along the z axis in one single binary file
+            (C order, ordered as idx_list): the file is a 4D array with
+            shape [n_lags, n_images, height, width]. Its metadata 'shape' is
+            [n_lags*n_images, height, width], and two extra keys are saved in
+            the MIfile section: 'stack_shape' (the 4D shape) and 'idx_list' (the lag indexes)
+    metadata : (optional) dict of entries that override the automatically generated
+            ones in the 'MIfile' section of the metadata (e.g. 'fps', 'px_size', 'px_format')
+    extra_sections : (optional) dict {section_name : dict}. Each entry is added to the
+            exported metadata file as a new section (ignored when loading MIfiles/MIstack)
+ 
+    Returns
+    -------
+    the filename of the merged file if merge is True, otherwise the list of exported filenames
+    """
+    assert (stack is None) != (data is None), 'Export: exactly one of stack and data must be given'
+ 
+    # ---- what to export ----------------------------------------------------
+    if data is not None:
+        assert data.ndim == 4, 'data must be a 4D array [n_lags, n_images, height, width]'
+        assert idx_list is not None and len(idx_list) == data.shape[0], \
+            'if data is given, idx_list must have one lag index per element of data along axis 0'
+        idx_sorted = [int(i) for i in idx_list]
+        out_shape = [int(v) for v in data.shape[1:]]
+        zs = 1
+    else:
+        assert stack._loaded, 'MIstack needs to be loaded first'
+        idx_sorted = _SelectLagIndexes(stack, idx_list, excludeIdxs)
+        assert len(idx_sorted) > 0, 'No MIfile to be exported'
+        # NOTE: stack.Validate_zRange uses ImageNumber() = all files x images per file,
+        # which is not the right size for a 'tau' stack: validate against one MIfile
+        z0, z1, zs = [int(v) for v in MI.Validate_zRange(zRange, stack.ImgsPerMIfile)]
+        roi = None if cropROI is None else MI.ValidateROI(list(cropROI), stack.ImageShape())
+        if roi is None:
+            img_h, img_w = stack.ImageShape()
+        else:
+            img_w, img_h = int(roi[2]), int(roi[3])
+        out_shape = [len(range(z0, z1, zs)), int(img_h), int(img_w)]
+    n_lag = len(idx_sorted)
+ 
+    def _get_chunk(li, idx):
+        if data is not None:
+            return data[li]
+        cur_mi = stack.MIfiles[stack.IdxList.index(idx)]
+        assert isinstance(cur_mi, MI.MIfile), 'MIfile with lag index ' + str(idx) + ' is not loaded'
+        return cur_mi.Read(zRange=[z0, z1, zs], cropROI=None if roi is None else list(roi))
+ 
+    # ---- metadata (all within Config) --------------------------------------
+    out_config = cf.Config()
+    if stack is not None:
+        out_config.Update(stack.MetaData, section='MIfile')
+        out_config.Update({'fps': float(stack.GetFPS()) / zs}, section='MIfile')
+    else:
+        out_config.Update({'px_format': 'f', 'fps': 1.0, 'px_size': 1.0}, section='MIfile')
+    out_config.Update({'hdr_len': 0, 'gap_bytes': 0, 'endian': '', 'shape': out_shape}, section='MIfile')
+    if metadata is not None:
+        out_config.Update(metadata, section='MIfile')
+    if merge:
+        out_config.Update({'stack_shape': [n_lag] + out_shape,
+                           'idx_list': idx_sorted,
+                           'shape': [n_lag * out_shape[0], out_shape[1], out_shape[2]]}, section='MIfile')
+    if extra_sections is not None:
+        for sect_name in extra_sections.keys():
+            out_config.AddSection(sect_name, extra_sections[sect_name])
+ 
+    meta_dir = os.path.dirname(metadata_filename)
+    if len(meta_dir) > 0:
+        os.makedirs(meta_dir, exist_ok=True)
+    out_config.Export(metadata_filename)
+ 
+    # ---- write data (output MIfiles read their metadata from the file just exported)
+    if merge:
+        mi_dir = os.path.dirname(mi_path)
+        if len(mi_dir) > 0:
+            os.makedirs(mi_dir, exist_ok=True)
+        out_mi = MI.MIfile(mi_path, metadata_filename)
+        for li, idx in enumerate(idx_sorted):
+            out_mi.WriteData(_get_chunk(li, idx), closeAfter=False)
+            logging.debug('MIstack.Export: lag index {0} appended to {1}'.format(idx, mi_path))
+        out_mi.Close()
+        logging.info('MIstack.Export: {0} MIfiles merged into {1}'.format(n_lag, mi_path))
+        return mi_path
+ 
+    os.makedirs(mi_path, exist_ok=True)
+    width = len(str(max(idx_sorted)))
+    out_fnames = []
+    for li, idx in enumerate(idx_sorted):
+        out_fname = os.path.join(mi_path, mi_prefix + str(idx).zfill(width) + mi_ext)
+        MI.MIfile(out_fname, metadata_filename).WriteData(_get_chunk(li, idx), closeAfter=True)
+        out_fnames.append(out_fname)
+        logging.debug('MIstack.Export: lag index {0} exported to {1}'.format(idx, out_fname))
+    logging.info('MIstack.Export: {0} MIfiles exported to {1}'.format(len(out_fnames), mi_path))
+    return out_fnames
+
 
 class MIstack():
     """ Class containing a stack of MIfile sharing the same folder and configuration file """
@@ -385,3 +533,229 @@ class MIstack():
             return np.squeeze(res)
         else:
             return res
+
+
+
+    def CoarseGrain(self, bin_x=1, bin_y=None, bin_t=1, bin_tau=None,
+                    out_path='.', out_prefix='cg_', out_ext='.dat', merge=False,
+                    zRange=None, cropROI=None, idx_list=None, excludeIdxs=[],
+                    px_format='f', max_ram_gb=16.0, open_files=True,
+                    n_threads=None, log_every_nbins=1):
+        """Coarse-grains a stack by averaging on bin_x * bin_y pixels, bin_t images and bin_tau lagtimes
+ 
+        Every output pixel (metapixel) is the average of the stored values over the
+        bin_y*bin_x original pixels it covers, over bin_t consecutive time points and,
+        for 'tau' stacks, over bin_tau consecutive lagtimes.
+        The spatial and temporal coarse-graining is done independently on each lagtime by
+        MIfile.CoarseGrain (frame by frame, in parallel on n_threads threads). If bin_tau>1
+        and/or merge is True, these intermediate coarse-grained MIfiles are written to a
+        temporary folder (removed at the end), then averaged on groups of bin_tau lagtimes
+        and/or merged into one single file. Only one coarse-grained MIfile
+        (n_T x ny x nx) is ever held in RAM, never the whole 4D array.
+        The coarse-graining parameters are saved in the exported metadata file,
+        in a separate section called 'CoarseGrain'.
+ 
+        If a bin is larger than the stack dimension along that axis (ROI smaller than
+        one metapixel, image range shorter than bin_t, fewer lagtimes than bin_tau),
+        a warning is logged and the bin size is reduced to the stack dimension.
+ 
+        Parameters
+        ----------
+        bin_x : number of adjacent pixels averaged along x (columns, image width). Default 1
+        bin_y : number of adjacent pixels averaged along y (rows, image height).
+                If None (default), bin_y=bin_x
+                Pixels beyond the last complete metapixel on the right/bottom edge are discarded
+        bin_t : number of consecutive images (time points) averaged together. Default 1
+                The last incomplete bin is discarded
+        bin_tau : number of consecutive lagtimes (MIfiles) averaged together.
+                Only applies if self.StackType=='tau'. If None or 1, no binning along tau.
+                The last incomplete group of lags is discarded. The lag index assigned to each
+                group is the (rounded) mean of the lag indexes in the group
+        out_path : if merge is False: folder where the coarse-grained MIfiles and metadata are
+                   written (one MIfile per coarse-grained lagtime, named
+                   out_prefix + zero-padded lag index + out_ext; metadata are saved as
+                   out_prefix + 'metadata.ini' in the same folder)
+                   if merge is True: filename of the single binary file to be written
+                   (metadata are saved next to it, as <out_path without extension>_metadata.ini)
+        out_prefix, out_ext : prefix and extension (without digits) of output MIfiles.
+                   Only used if merge is False
+        merge : if False, one MIfile per lagtime is written.
+                If True, all lagtimes are concatenated in one single binary file with C-ordered
+                shape [n_lags, n_T, ny, nx] (see Export for details)
+        zRange : range of images (time points) to be coarse-grained, [min, max, step] or
+                 [min, max] in original image units. If None, all images are used.
+        cropROI : [topleftx, toplefty, width, height], restrict to a region of the image
+        idx_list : list of lag indexes to coarse-grain. If None, all of self.IdxList
+        excludeIdxs : lag indexes to be skipped
+        px_format : pixel format of the output (default 'f': 32-bit float)
+        max_ram_gb : raise MemoryError if a coarse-grained MIfile (n_T x ny x nx)
+                   is larger than this
+        open_files : open the returned MIstack (or MIfile, if merge is True) for reading
+        n_threads : number of threads used by MIfile.CoarseGrain (None: os.cpu_count())
+        log_every_nbins : passed to MIfile.CoarseGrain: log a debug message every
+                   log_every_nbins time bins completed. If 0, disabled
+ 
+        Returns
+        -------
+        if merge is False: cg_stack, MIstack (same StackType as self), with ImgsPerMIfile=n_T,
+            image shape (ny, nx), fps = fps/(bin_t*zStep), px_size = px_size*bin_x
+            (if bin_x!=bin_y, px_size refers to the x direction).
+            The lag indexes (cg_stack.IdxList) are still expressed in ORIGINAL image units.
+        if merge is True: MIfile object of the merged binary file, with shape
+            [n_lags*n_T, ny, nx] (the 4D shape [n_lags, n_T, ny, nx] and the lag indexes are in
+            the metadata keys 'stack_shape' and 'idx_list'). It cannot be loaded as an MIstack
+ 
+        Section 'CoarseGrain' of the exported metadata file contains: bin_x, bin_y,
+        bin_t, bin_tau (after eventual adaptation), zRange, ROI, idx_used (original lags read),
+        idx_out (lag index assigned to each lagtime) and frame_centers (central time of each
+        time bin, in original image units).
+        """
+        assert self._loaded, 'MIstack needs to be loaded first'
+        bin_x = int(bin_x)
+        bin_y = bin_x if bin_y is None else int(bin_y)
+        bin_t = int(bin_t)
+        assert bin_x >= 1 and bin_y >= 1 and bin_t >= 1, 'bin_x, bin_y and bin_t must be positive integers'
+        if bin_tau is None:
+            bin_tau = 1
+        bin_tau = int(bin_tau)
+        assert bin_tau >= 1, 'bin_tau must be a positive integer'
+        if bin_tau > 1 and self.StackType != 'tau':
+            logging.warning('MIstack.CoarseGrain: bin_tau only applies to stacks with StackType=="tau". Ignored')
+            bin_tau = 1
+ 
+        # ---- lag axis ----------------------------------------------------------
+        idx_sorted = _SelectLagIndexes(self, idx_list, excludeIdxs)
+        n_lag_in = len(idx_sorted)
+        assert n_lag_in > 0, 'No lagtime to be coarse-grained'
+        if bin_tau > n_lag_in:
+            logging.warning('MIstack.CoarseGrain: bin_tau={0} is larger than the number of lagtimes ({1}). '
+                            'bin_tau set to {1}'.format(bin_tau, n_lag_in))
+            bin_tau = n_lag_in
+        n_lag = n_lag_in // bin_tau
+        idx_used = [int(i) for i in idx_sorted[:n_lag * bin_tau]]
+        idx_out = [int(round(float(np.mean(idx_used[g * bin_tau:(g + 1) * bin_tau])))) for g in range(n_lag)]
+ 
+        # ---- time axis ---------------------------------------------------------
+        # NOTE: self.Validate_zRange uses ImageNumber() = all files x images per file,
+        # which is not the right size for a 'tau' stack: validate against one MIfile
+        z0, z1, zs = [int(v) for v in MI.Validate_zRange(zRange, self.ImgsPerMIfile)]
+        n_times = len(range(z0, z1, zs))
+        if bin_t > n_times:
+            logging.warning('MIstack.CoarseGrain: selected range ({0} images) is shorter than bin_t={1}. '
+                            'bin_t set to {0}'.format(n_times, bin_t))
+            bin_t = n_times
+        n_T = n_times // bin_t
+        zr = [z0, z1, zs]
+ 
+        # ---- space axes ----------------------------------------------------------
+        roi = MI.ValidateROI(None if cropROI is None else list(cropROI), self.ImageShape(), replaceNone=True)
+        x0, y0, w, h = [int(v) for v in roi]
+        if bin_x > w:
+            logging.warning('MIstack.CoarseGrain: ROI width ({0} px) is smaller than bin_x={1}. '
+                            'bin_x set to {0}'.format(w, bin_x))
+            bin_x = w
+        if bin_y > h:
+            logging.warning('MIstack.CoarseGrain: ROI height ({0} px) is smaller than bin_y={1}. '
+                            'bin_y set to {0}'.format(h, bin_y))
+            bin_y = h
+        ny, nx = h // bin_y, w // bin_x
+ 
+        if bin_x != bin_y:
+            logging.warning('MIstack.CoarseGrain: bin_x != bin_y. Metadata px_size refers to the x direction')
+        cg_metadata = {'bin_x': bin_x, 'bin_y': bin_y, 'bin_t': bin_t, 'bin_tau': bin_tau,
+                       'zRange': zr, 'ROI': [x0, y0, w, h],
+                       'idx_used': idx_used, 'idx_out': idx_out,
+                       'frame_centers': [float(z0 + (j * bin_t + (bin_t - 1) / 2.0) * zs) for j in range(n_T)]}
+        if merge:
+            meta_fname = os.path.splitext(out_path)[0] + '_metadata.ini'
+            final_dir = os.path.dirname(os.path.abspath(out_path))
+        else:
+            meta_fname = os.path.join(out_path, out_prefix + 'metadata.ini')
+            final_dir = os.path.abspath(out_path)
+        os.makedirs(final_dir, exist_ok=True)
+ 
+        # ---- step 1: spatial + temporal coarse-graining of each lagtime (MIfile.CoarseGrain)
+        # directly in the output folder if no further processing is needed,
+        # otherwise in a temporary folder
+        direct = (bin_tau == 1) and (not merge)
+        tmp_dir = None if direct else tempfile.TemporaryDirectory(dir=final_dir, prefix='cg_tmp_')
+        work_dir = final_dir if direct else tmp_dir.name
+        work_meta = meta_fname if direct else os.path.join(work_dir, 'metadata.ini')
+        try:
+            width_used = len(str(max(idx_used)))
+            mi_list = []
+            for idx in idx_used:
+                cur_mi = self.MIfiles[self.IdxList.index(idx)]
+                assert isinstance(cur_mi, MI.MIfile), 'MIfile with lag index ' + str(idx) + ' is not loaded'
+                step1_fname = os.path.join(work_dir, out_prefix + str(idx).zfill(width_used) + out_ext)
+                mi_list.append(cur_mi.CoarseGrain(bin_x=bin_x, bin_y=bin_y, bin_t=bin_t, out_path=step1_fname,
+                                                  zRange=list(zr), cropROI=[x0, y0, w, h], px_format=px_format,
+                                                  max_ram_gb=max_ram_gb, n_threads=n_threads,
+                                                  log_every_nbins=log_every_nbins, metadata_filename=work_meta))
+                logging.debug('MIstack.CoarseGrain: lag index {0} coarse-grained'.format(idx))
+ 
+            # ---- stack-level metadata (shared by all output files) ------------------------
+            cg_config = cf.Config()
+            cg_config.Update(mi_list[-1].MetaData, section='MIfile')
+            if merge:
+                cg_config.Update({'stack_shape': [n_lag, n_T, ny, nx], 'idx_list': idx_out,
+                                  'shape': [n_lag * n_T, ny, nx]}, section='MIfile')
+            cg_config.AddSection('CoarseGrain', cg_metadata)
+            cg_config.Export(meta_fname)
+ 
+            # ---- step 2: average on groups of bin_tau lagtimes and/or merge ---------------------
+            if direct:
+                out_fnames = [m.GetFilename() for m in mi_list]
+            else:
+                width_out = len(str(max(idx_out)))
+                out_fnames = []
+                merged_mi = MI.MIfile(out_path, meta_fname) if merge else None
+                for g in range(n_lag):
+                    acc_sum, acc_cnt = None, None
+                    for cur_mi in mi_list[g * bin_tau:(g + 1) * bin_tau]:
+                        arr = np.asarray(cur_mi.Read(closeAfter=True), dtype=np.float64)
+                        finite = np.isfinite(arr)
+                        if acc_sum is None:
+                            acc_sum, acc_cnt = np.where(finite, arr, 0.0), finite.astype(np.float64)
+                        else:
+                            acc_sum += np.where(finite, arr, 0.0)
+                            acc_cnt += finite
+                    with np.errstate(invalid='ignore', divide='ignore'):
+                        avg = np.where(acc_cnt > 0, acc_sum / acc_cnt, np.nan)
+                    if merge:
+                        merged_mi.WriteData(avg, closeAfter=False)
+                    else:
+                        fname = os.path.join(out_path, out_prefix + str(idx_out[g]).zfill(width_out) + out_ext)
+                        MI.MIfile(fname, meta_fname).WriteData(avg, closeAfter=True)
+                        out_fnames.append(fname)
+                    logging.debug('MIstack.CoarseGrain: lagtime group {0}/{1} done'.format(g + 1, n_lag))
+                for cur_mi in mi_list:
+                    cur_mi.Close()
+                if merge:
+                    merged_mi.Close()
+                    if open_files:
+                        merged_mi.OpenForReading()
+                    return merged_mi
+        finally:
+            if tmp_dir is not None:
+                tmp_dir.cleanup()
+ 
+        return MIstack(MIfiles=out_fnames, MetaData=meta_fname, MetaDataSection='MIfile',
+                       Load=True, OpenFiles=open_files, StackType=self.StackType)
+ 
+    def Export(self, mi_path, metadata_filename, zRange=None, cropROI=None, idx_list=None,
+               excludeIdxs=[], mi_prefix='', mi_ext='.dat', merge=False, metadata=None,
+               extra_sections=None):
+        """Export a chunk of the stack to new file(s)
+ 
+        Stack counterpart of MIfile.Export. Thin wrapper around the module-level function
+        Export(), called with stack=self (see its documentation for the parameters)
+ 
+        Returns
+        -------
+        the filename of the merged file if merge is True, otherwise the list of exported filenames
+        """
+        return Export(mi_path, metadata_filename, stack=self, zRange=zRange, cropROI=cropROI,
+                      idx_list=idx_list, excludeIdxs=excludeIdxs, mi_prefix=mi_prefix, mi_ext=mi_ext,
+                      merge=merge, metadata=metadata, extra_sections=extra_sections)
+ 
