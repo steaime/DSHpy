@@ -317,4 +317,5 @@ class SALS(RP.ROIproc):
 
         if export_configparams is not None:
             additional_params = sf.UpdateDict(additional_params, export_configparams)
-        return RP.ROIproc.doSLS(self, saveFolder, export_config=True, export_configparams=additional_params, **kwargs)
+        # export_config is True by default; ROIproc.doDLS sets it to False when it calls doSLS
+        return RP.ROIproc.doSLS(self, saveFolder, export_configparams=additional_params, **kwargs)

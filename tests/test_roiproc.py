@@ -2,7 +2,9 @@
 import numpy as np
 import pytest
 
+from DSH import Config
 from DSH import ROIproc as RP
+from DSH import SALS
 from DSH import SharedFunctions as sf
 
 from conftest import make_speckle
@@ -113,6 +115,27 @@ def test_roi_average_product_uint8(write_mifile, rng, no_buffer):
     for r in range(2):
         np.testing.assert_allclose(sq[0, r], np.mean(d[0][masks[r]] ** 2))
         np.testing.assert_allclose(cross[1, r], np.mean(d[1][masks[r]] * d[2][masks[r]]))
+
+
+def test_sals_dls(tmp_path, write_mifile, rng):
+    """Regression: SALS.doDLS() always failed
+    (TypeError: doSLS() got multiple values for keyword argument 'export_config').
+    Images I = 0.8*B + 0.2*N_t share the speckle pattern B (N_t independent, contrast 1):
+    normalized g2-1 at lags > 0 is 0.8^2 / (0.8^2 + 0.2^2) ~ 0.94."""
+    shape = (32, 40)
+    base = make_speckle(shape, 3.0, rng)
+    data = np.stack([0.8 * base + 0.2 * make_speckle(shape, 3.0, rng) for _ in range(6)]).astype(np.float32)
+    mi = write_mifile(data)
+    sals = SALS.SALS(mi, [20, 16], [[2, 7, 14], [-3.15, 3.15]])  # 2 annuli
+    out = tmp_path / 'dls'
+    sals.doDLS(str(out), lagtimes=[1, 2])
+    for roi in range(2):
+        g2m1 = np.loadtxt(out / 'g2m1_ROI{0:03d}_e00.dat'.format(roi))  # [dt, g2-1]
+        np.testing.assert_array_equal(g2m1[:, 0], [0, 1, 2])
+        np.testing.assert_allclose(g2m1[1:, 1], 0.94, atol=0.05)
+    config = Config.Config(str(out / 'SALSconfig.ini'))
+    assert config.Get('General', 'generated_by') == 'SALS.doDLS'
+    assert config.Get('SALS', 'ctrPos', None, float) == [20, 16]
 
 
 def test_subpixel_peak_paraboloid():
