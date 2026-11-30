@@ -12,6 +12,8 @@ from DSH import MIstack as MIs
 from DSH import SharedFunctions as sf
 from DSH import IOfunctions as iof
 
+logger = logging.getLogger(__name__)
+
 def MaskCoordsFromBoundaries(c0_list, c1_list=None, flatten_res=True):
     """Generate a list of polar masks coordinates, each mask of the form [c0, c1, dc0, dc1]
     
@@ -40,7 +42,7 @@ def MaskCoordsFromBoundaries(c0_list, c1_list=None, flatten_res=True):
                             0.5*(c_list[1][j][0] + c_list[1][j][1]),\
                             c_list[0][i][1] - c_list[0][i][0],\
                             c_list[1][j][1] - c_list[1][j][0]]
-    logging.debug('MaskCoords created with\n\t- {0} first coords from {1:.2f} (+- {2:.2f}) to {3:.2f} (+- {4:.2f}) '.format(len(c_list[0]), mSpecs[0,0,0], 0.5*mSpecs[0,0,2], mSpecs[-1,0,0], 0.5*mSpecs[-1,0,2]) +
+    logger.debug('MaskCoords created with\n\t- {0} first coords from {1:.2f} (+- {2:.2f}) to {3:.2f} (+- {4:.2f}) '.format(len(c_list[0]), mSpecs[0,0,0], 0.5*mSpecs[0,0,2], mSpecs[-1,0,0], 0.5*mSpecs[-1,0,2]) +
                   'and\n\t- {0} second coords from {1} (+- {2:.2f}) to {3:.2f} (+- {4:.2f})'.format(len(c_list[1]), mSpecs[0,0,1], 0.5*mSpecs[0,0,3], mSpecs[0,-1,1], 0.5*mSpecs[0,-1,3]))
     if flatten_res:
         return mSpecs.reshape(-1, mSpecs.shape[-1])
@@ -75,7 +77,7 @@ def GenerateMasks(coords, grid, common_mask=None):
                                                             np.logical_and(grid[1]>=x1min, grid[1]<x1max))),
                               1, 0)
     
-    logging.debug('{0} binary masks created with shape {1}'.format(len(coords), grid[0].shape))
+    logger.debug('{0} binary masks created with shape {1}'.format(len(coords), grid[0].shape))
     return res
 
 def GenerateROIgrid(px_coords, GridShape, coord_limits=None, common_mask=None):
@@ -116,7 +118,7 @@ def GenerateROIgrid(px_coords, GridShape, coord_limits=None, common_mask=None):
                                         1, 0)
             roi_coords.append([0.5*(ax_marks[0][i]+ax_marks[0][i+1]), 0.5*(ax_marks[1][j]+ax_marks[1][j+1]), ax_marks[0][i+1]-ax_marks[0][i], ax_marks[1][j+1]-ax_marks[1][j]])
     
-    logging.debug('{0} binary masks created with shape {1}'.format(len(roi_coords), px_coords[0].shape))
+    logger.debug('{0} binary masks created with shape {1}'.format(len(roi_coords), px_coords[0].shape))
     return roi_masks, np.asarray(roi_coords)
     
 def BinaryToIntegerMask(BinaryMasks):
@@ -279,19 +281,19 @@ def ROIAverage(image, ROImask, boolMask=False, weights=None, norm=None, masknans
             norm = np.asarray([norm] * use_img.shape[0])
         
     if debug:
-        logging.debug('  ROIAverage function called with {0}D input of shape {1}'.format(use_img.ndim, use_img.shape))
-        logging.debug('  Normalization has shape {0}, factors range from {1} to {2}'.format(norm.shape, np.min(norm), np.max(norm)))
+        logger.debug('  ROIAverage function called with {0}D input of shape {1}'.format(use_img.ndim, use_img.shape))
+        logger.debug('  Normalization has shape {0}, factors range from {1} to {2}'.format(norm.shape, np.min(norm), np.max(norm)))
         if use_weights:
             if weights is None:
-                logging.warn('  WARNING: use_weights is True but weights is None!')
+                logger.warning('  WARNING: use_weights is True but weights is None!')
             else:
-                logging.debug('  Weight image. Weights has shape {0} and range from {1} to {2}'.format(weights.shape, np.min(weights), np.max(weights)))
+                logger.debug('  Weight image. Weights has shape {0} and range from {1} to {2}'.format(weights.shape, np.min(weights), np.max(weights)))
             strprint = '  Weighted image'
         else:
             strprint = '  No weighting. Original image'
-        logging.debug(strprint + ' has shape {0} and ranges from {1} to {2}'.format(use_img.shape, np.min(use_img), np.max(use_img)))
+        logger.debug(strprint + ' has shape {0} and ranges from {1} to {2}'.format(use_img.shape, np.min(use_img), np.max(use_img)))
         if BoundingBoxes is not None:
-            logging.debug('  Using bounding boxes (len: {0})'.format(len(rbb)))
+            logger.debug('  Using bounding boxes (len: {0})'.format(len(rbb)))
             
     
     if (use_img.ndim > 2):
@@ -434,7 +436,7 @@ def AverageG2M1(cI_file, avg_interval=None, save_fname=None, save_prefix='g2m1',
         str_hdr_g = str(delimiter).join(['dt'+delimiter+'t{0:.2f}[{1}:{2}]'.format(cur_times[int((int_bounds[tavgidx][0]+int_bounds[tavgidx][1])/2)], int_bounds[tavgidx][0], int_bounds[tavgidx][1])+int_suffix for tavgidx in range(g2m1.shape[0])])
         g2m1_out = np.empty((g2m1.shape[1], 2*g2m1.shape[0]), dtype=float)
         if verbose>0:
-            logging.debug('Input cI has shape {0}. Time-averaged g2m1 has shape {1} (lag shape: {2}). Not saving stderr, output file will have shape {3}'.format(cur_cI.shape, g2m1.shape, g2m1_lags.shape, g2m1_out.shape))
+            logger.debug('Input cI has shape {0}. Time-averaged g2m1 has shape {1} (lag shape: {2}). Not saving stderr, output file will have shape {3}'.format(cur_cI.shape, g2m1.shape, g2m1_lags.shape, g2m1_out.shape))
         if g2m1.shape[0]>1:
             g2m1_out[:,0::2] = g2m1_lags.T
             g2m1_out[:,1::2] = g2m1.T
@@ -502,7 +504,7 @@ def AverageCorrTimetrace(CorrData, ImageTimes, Lagtimes_idxlist, avg_interval=No
         tdiff = np.nanmean(np.diff(ImageTimes[start_imtime:end_imtime]))
         g2m1_lags_shared = np.multiply(Lagtimes_idxlist, tdiff)
         if verbose:
-            logging.debug('Acquisition at constant rate within ' + strmsg + '. Average time between frames: {0} time units'.format(tdiff))
+            logger.debug('Acquisition at constant rate within ' + strmsg + '. Average time between frames: {0} time units'.format(tdiff))
 
         g2m1 = np.zeros((len(int_bounds), len(Lagtimes_idxlist)), dtype=float)
         g2m1_lags = np.zeros_like(g2m1, dtype=float)
@@ -522,12 +524,12 @@ def AverageCorrTimetrace(CorrData, ImageTimes, Lagtimes_idxlist, avg_interval=No
                     g2m1[cur_tavg_idx,lidx] = np.nanmean(CorrData[avg_slice,lidx])
                     g2m1_err[cur_tavg_idx,lidx] = np.nanstd(CorrData[avg_slice,lidx])
                 elif verbose:
-                    logging.debug('Lag index {0} (d{1}) skipped because of sharp bound {2}'.format(lidx, Lagtimes_idxlist[lidx], int_bounds[cur_tavg_idx]))
+                    logger.debug('Lag index {0} (d{1}) skipped because of sharp bound {2}'.format(lidx, Lagtimes_idxlist[lidx], int_bounds[cur_tavg_idx]))
 
     else:
 
         if verbose:
-            logging.debug('Acquisition rate was not constant within ' + strmsg + '. Running generalized procedure')
+            logger.debug('Acquisition rate was not constant within ' + strmsg + '. Running generalized procedure')
             
         g2m1_alllags, g2m1_laglist = sf.FindLags(series=ImageTimes, lags_index=Lagtimes_idxlist, refs_index=img_indexes, subset_intervals=int_bounds, tolerance=lag_tolerance, tolerance_isrelative=lag_tolerance_isrelative, verbose=verbose)
         
@@ -535,9 +537,9 @@ def AverageCorrTimetrace(CorrData, ImageTimes, Lagtimes_idxlist, avg_interval=No
         g2m1_lags = np.nan * np.ones_like(g2m1, dtype=float)
         g2m1_avgnum = np.zeros_like(g2m1, dtype=int)
         if verbose:
-            logging.debug('AverageCorrTimetrace: cI time averages will be performed by dividing the {0} time points into {1} windows of sizes {2}'.format(CorrData.shape[0], len(int_bounds), [intb[1]-intb[0] for intb in int_bounds]))
-            logging.debug('Detailed interval bounds: {0}'.format(int_bounds))
-            logging.debug('original cI has shape ' + str(CorrData.shape) + '. Averaged g2m1 has shape ' + str(g2m1.shape) + ' (check: ' + str(g2m1_avgnum.shape) + ')')
+            logger.debug('AverageCorrTimetrace: cI time averages will be performed by dividing the {0} time points into {1} windows of sizes {2}'.format(CorrData.shape[0], len(int_bounds), [intb[1]-intb[0] for intb in int_bounds]))
+            logger.debug('Detailed interval bounds: {0}'.format(int_bounds))
+            logger.debug('original cI has shape ' + str(CorrData.shape) + '. Averaged g2m1 has shape ' + str(g2m1.shape) + ' (check: ' + str(g2m1_avgnum.shape) + ')')
         
         for cur_tavg_idx in range(len(int_bounds)):
             g2m1_lags[cur_tavg_idx,:len(g2m1_laglist[cur_tavg_idx])] = g2m1_laglist[cur_tavg_idx]
@@ -553,7 +555,7 @@ def AverageCorrTimetrace(CorrData, ImageTimes, Lagtimes_idxlist, avg_interval=No
                                 g2m1_avgnum[cur_tavg_idx,cur_lagidx] += 1
                                 g2m1[cur_tavg_idx,cur_lagidx] += CorrData[tidx,lidx]
                         elif verbose:
-                            logging.debug('Time index {0} and lag index {1} (d{2}) skipped because of sharp bound {3}'.format(tidx, lidx, Lagtimes_idxlist[lidx], int_bounds[cur_tavg_idx]))
+                            logger.debug('Time index {0} and lag index {1} (d{2}) skipped because of sharp bound {3}'.format(tidx, lidx, Lagtimes_idxlist[lidx], int_bounds[cur_tavg_idx]))
         g2m1 = np.divide(g2m1, g2m1_avgnum)
         
         if return_stderr:
@@ -615,14 +617,14 @@ def ValidateShiftROI(SearchROI, ShiftRange, ImageShape, ValidateRange=True, debu
         ShiftRange = ValidateShiftRange(ShiftRange)
     if debugMode:
         if SearchROI is None:
-            logging.debug('Searching for the largest ROI able to be shifted in range {0} within image of shape {1}'.format(ShiftRange, ImageShape))
+            logger.debug('Searching for the largest ROI able to be shifted in range {0} within image of shape {1}'.format(ShiftRange, ImageShape))
         else:
-            logging.debug('Validating compatibility of ROI with boundaries {0} to be shifted in range {1} within image of shape {2}'.format(SearchROI, ShiftRange, ImageShape))
+            logger.debug('Validating compatibility of ROI with boundaries {0} to be shifted in range {1} within image of shape {2}'.format(SearchROI, ShiftRange, ImageShape))
     min_x, min_y = max(0, -ShiftRange[0]), max(0, -ShiftRange[2])
     max_x, max_y = min(ImageShape[1], ImageShape[1]-ShiftRange[1]), min(ImageShape[0], ImageShape[0]-ShiftRange[3])
     largestROI = [min_y, min_x, max_y, max_x]
     if (largestROI[2] <= largestROI[0] or largestROI[3] <= largestROI[1]):
-        logging.error('No ROI compatible with image shape {0} and search range {1}: ROI {2} has negative edge sizes'.format(ImageShape, ShiftRange, largestROI))
+        logger.error('No ROI compatible with image shape {0} and search range {1}: ROI {2} has negative edge sizes'.format(ImageShape, ShiftRange, largestROI))
         return None
     if SearchROI is None:
         resROI = largestROI
@@ -630,7 +632,7 @@ def ValidateShiftROI(SearchROI, ShiftRange, ImageShape, ValidateRange=True, debu
         resROI = [min(largestROI[2]-1, max(SearchROI[0], largestROI[0])), min(largestROI[3]-1, max(SearchROI[1], largestROI[1])), 
                   max(largestROI[0]+1, min(SearchROI[2], largestROI[2])), max(largestROI[1]+1, min(SearchROI[3], largestROI[3]))]
     if debugMode:
-        logging.debug('Largest ROI able to be shifted: {0}. Final result: {1}'.format(largestROI, resROI))
+        logger.debug('Largest ROI able to be shifted: {0}. Final result: {1}'.format(largestROI, resROI))
     return resROI
     
 
@@ -674,7 +676,7 @@ def CalcCrosscorrMatrix(Image, Reference, SearchRange=1, SearchROI=None, Validat
         Im_square = np.square(Image)
         Ref_square = np.square(Reference)
         if debugMode:
-            logging.debug('CalcCrosscorrMatrix without SearchROI: Image has shape {0} (check: {1}), search range is {2}, Xcorr has shape {3}'.format(Image.shape, 
+            logger.debug('CalcCrosscorrMatrix without SearchROI: Image has shape {0} (check: {1}), search range is {2}, Xcorr has shape {3}'.format(Image.shape, 
                                                                                                     Reference.shape, SearchRange, Xcorr.shape))
         for iRow in range(Xcorr.shape[0]):
             lagy = iRow + SearchRange[2]  # SearchRange[2]==min_y
@@ -691,7 +693,7 @@ def CalcCrosscorrMatrix(Image, Reference, SearchRange=1, SearchROI=None, Validat
             else:
                 row_img, row_imsq, row_ref, row_refsq = Image, Im_square, Reference, Ref_square
             if debugMode:
-                logging.debug('Row #{0} (lagy={1}). Image shapes: {2} and {3}'.format(iRow, lagy, row_img.shape, row_ref.shape))
+                logger.debug('Row #{0} (lagy={1}). Image shapes: {2} and {3}'.format(iRow, lagy, row_img.shape, row_ref.shape))
             for iCol in range(Xcorr.shape[1]):
                 lagx = iCol + SearchRange[0]  # SearchRange[0]==min_x
                 if lagx < 0:
@@ -707,7 +709,7 @@ def CalcCrosscorrMatrix(Image, Reference, SearchRange=1, SearchROI=None, Validat
                 else:
                     Image_crop, Imsq_crop, Ref_crop, Refsq_crop = row_img, row_imsq, row_ref, row_refsq
                 if debugMode and iRow==0:
-                    logging.debug('Column #{0} (lagx={1}). Image shapes: {2} and {3}'.format(iCol, lagx, Image_crop.shape, Ref_crop.shape))
+                    logger.debug('Column #{0} (lagx={1}). Image shapes: {2} and {3}'.format(iCol, lagx, Image_crop.shape, Ref_crop.shape))
                 Imean, Rmean = np.mean(Image_crop), np.mean(Ref_crop)
                 if CovarianceNorm=='variance':
                     Xcorr[iRow, iCol] = (np.mean(Image_crop * Ref_crop) - Imean*Rmean) / np.sqrt((np.mean(Imsq_crop)-Imean**2) * (np.mean(Refsq_crop)-Rmean**2))
@@ -723,11 +725,11 @@ def CalcCrosscorrMatrix(Image, Reference, SearchRange=1, SearchROI=None, Validat
         Ref_crop_meansquare = np.mean(np.square(Ref_crop))
         Ref_crop_meanvar = Ref_crop_meansquare - Ref_crop_mean**2
         if debugMode:
-            logging.debug('CalcCrosscorrMatrix with specified SearchROI: Image has shape {0} (check: {1}), cropped ROI is {2} (shape: {3}), search range is {4}, Xcorr has shape {5}'.format(Image.shape, 
+            logger.debug('CalcCrosscorrMatrix with specified SearchROI: Image has shape {0} (check: {1}), cropped ROI is {2} (shape: {3}), search range is {4}, Xcorr has shape {5}'.format(Image.shape, 
                                                                                                         Reference.shape, SearchROI, (SearchROI[2]-SearchROI[0],SearchROI[3]-SearchROI[1]), SearchRange, Xcorr.shape))
-            logging.debug('Cropped reference statistics: mean={0}, meansquare={1}, variance={2}'.format(np.mean(Reference), np.mean(np.square(Reference)), np.std(Reference)**2))
-            logging.debug('Reference statistics: mean={0}, meansquare={1}, variance={2}'.format(Ref_crop_mean, Ref_crop_meansquare, Ref_crop_meanvar))
-            logging.debug(str(Reference.shape) + '[' + str(SearchROI[0]) + ':' + str(SearchROI[2]) + ', ' 
+            logger.debug('Cropped reference statistics: mean={0}, meansquare={1}, variance={2}'.format(np.mean(Reference), np.mean(np.square(Reference)), np.std(Reference)**2))
+            logger.debug('Reference statistics: mean={0}, meansquare={1}, variance={2}'.format(Ref_crop_mean, Ref_crop_meansquare, Ref_crop_meanvar))
+            logger.debug(str(Reference.shape) + '[' + str(SearchROI[0]) + ':' + str(SearchROI[2]) + ', ' 
                         + str(SearchROI[1]) + ':' + str(SearchROI[3]) + '] -> ' + str(Ref_crop.shape))
         for iRow in range(Xcorr.shape[0]):
             lagy = iRow + SearchRange[2]
@@ -744,7 +746,7 @@ def CalcCrosscorrMatrix(Image, Reference, SearchRange=1, SearchROI=None, Validat
                 else:
                     raise ValueError('CalcCrosscorrMatrix: unknown normalization scheme "{0}"'.format(CovarianceNorm))
                 if debugMode:
-                    logging.debug('Xcorr[{0},{1}] : cropping image to [{2}:{3},{4}:{5}]. Raw product: {6}. Corr: {7}'.format(iRow, iCol, SearchROI[0]+lagy, SearchROI[2]+lagy, SearchROI[1]+lagx, SearchROI[3]+lagx, np.mean(Image_crop * Ref_crop), Xcorr[iRow, iCol]))
+                    logger.debug('Xcorr[{0},{1}] : cropping image to [{2}:{3},{4}:{5}]. Raw product: {6}. Corr: {7}'.format(iRow, iCol, SearchROI[0]+lagy, SearchROI[2]+lagy, SearchROI[1]+lagx, SearchROI[3]+lagx, np.mean(Image_crop * Ref_crop), Xcorr[iRow, iCol]))
     return Xcorr
 
 def FindParabolaExt(_corr, _x0, _y0, _x3, _y3, _a0, _a1, _a2, _a4, _a5):
@@ -794,11 +796,11 @@ def FindSubpixelPeak(Matrix, TopLeftCoord=(0,0), Method='paraboloid', SubPixelOn
     else:
         cmax, rmax = MaxCoords
     if debugMode:
-        logging.debug('FindSubpixelPeak: max of crosscorrelation found in position {0} (matrix shape: {1}, coordinate of top-left corner: {2})'.format([rmax, cmax], Matrix.shape, TopLeftCoord))
+        logger.debug('FindSubpixelPeak: max of crosscorrelation found in position {0} (matrix shape: {1}, coordinate of top-left corner: {2})'.format([rmax, cmax], Matrix.shape, TopLeftCoord))
     #check whether the max of corr lies on the edge of the search interval. If so, do not perform subpixel search
     if sf.CheckEdgePosition(rmax, cmax, Matrix.shape):
         if verbose > 0:
-            logging.warning('FindSubpixelPeak: peak position {0} at the edge of crosscorrelation matrix with shape {1}'.format((rmax, cmax), Matrix.shape))
+            logger.warning('FindSubpixelPeak: peak position {0} at the edge of crosscorrelation matrix with shape {1}'.format((rmax, cmax), Matrix.shape))
         if SubPixelOnly:
             return 0, 0, -1
         else:
@@ -807,7 +809,7 @@ def FindSubpixelPeak(Matrix, TopLeftCoord=(0,0), Method='paraboloid', SubPixelOn
     if Method=='none':
 
         if SubPixelOnly:
-            logging.warning('FindSubpixelPeak: SubPixelOnly option with Method="none" is trivial')
+            logger.warning('FindSubpixelPeak: SubPixelOnly option with Method="none" is trivial')
             return 0, 0, Matrix[rmax,cmax]
         else:
             return cmax + TopLeftCoord[0], rmax + TopLeftCoord[1], Matrix[rmax,cmax]
@@ -826,21 +828,21 @@ def FindSubpixelPeak(Matrix, TopLeftCoord=(0,0), Method='paraboloid', SubPixelOn
         a4 = a0 - Matrix[rmax-1,cmax]
         a5 = (Matrix[rmax+1,cmax] - a0 - a4)*0.5
         if debugMode:
-            logging.debug('Paraboloid mode with peak value {0} (pos {1}) and cross values {2}'.format(Matrix[rmax,cmax], [rmax,cmax], [Matrix[rmax,cmax+1], Matrix[rmax-1,cmax], Matrix[rmax,cmax-1], Matrix[rmax+1,cmax]]))
-            logging.debug('Common paraboloid coefficients: ' + str([a0,a1,a2,a4,a5]))
+            logger.debug('Paraboloid mode with peak value {0} (pos {1}) and cross values {2}'.format(Matrix[rmax,cmax], [rmax,cmax], [Matrix[rmax,cmax+1], Matrix[rmax-1,cmax], Matrix[rmax,cmax-1], Matrix[rmax+1,cmax]]))
+            logger.debug('Common paraboloid coefficients: ' + str([a0,a1,a2,a4,a5]))
 
         #we choose the 6th point in 4 different ways (to insure symmetry) and average over the corresponding results. Note that
         #the paraboloid equation was written in such a way that the choice of the 6th point only affects a3.    
         peaks = np.empty((4, 3), dtype=float)
         p3s = [[rmax-1, cmax-1], [rmax+1, cmax+1], [rmax+1, cmax-1], [rmax-1, cmax+1]]
         if debugMode:
-            logging.debug('Now computing the last coefficient (a3) using corner positions: {0} relative to peak position {1} (corner values: {2})'.format(p3s, [rmax,cmax], [Matrix[p[0],p[1]] for p in p3s]))
+            logger.debug('Now computing the last coefficient (a3) using corner positions: {0} relative to peak position {1} (corner values: {2})'.format(p3s, [rmax,cmax], [Matrix[p[0],p[1]] for p in p3s]))
         for i in range(len(p3s)):
             peaks[i] = FindParabolaExt(Matrix, cmax, rmax, p3s[i][1], p3s[i][0], a0, a1, a2, a4, a5)
         peak_avg = np.mean(peaks, axis=0)
         if debugMode:
             peak_std = np.std(peaks, axis=0)
-            logging.debug('Averaging on the four corners yielded: x={0}+/-{1}; y={2}+/-{3}; z={4}+/-{5}'.format(peak_avg[0], peak_std[0], peak_avg[1], peak_std[1], peak_avg[2], peak_std[2]))
+            logger.debug('Averaging on the four corners yielded: x={0}+/-{1}; y={2}+/-{3}; z={4}+/-{5}'.format(peak_avg[0], peak_std[0], peak_avg[1], peak_std[1], peak_avg[2], peak_std[2]))
 
         
         if SubPixelOnly:
@@ -915,14 +917,14 @@ def FindCrosscorrPeak(Image, Reference, SearchRange, SearchROI=None, SubgridShap
         if max_search <= OverlapKernelSize//2:
             old_range = SearchRange
             SearchRange = ValidateShiftRange(SearchRange, minRange=OverlapKernelSize//2+1)
-            logging.warning('FindCrosscorrPeak: search range with overlap method should be larger than half the kernel size ({0}) in all directions. Invalid search range {1} extended to {2}'.format(OverlapKernelSize, old_range, SearchRange))
+            logger.warning('FindCrosscorrPeak: search range with overlap method should be larger than half the kernel size ({0}) in all directions. Invalid search range {1} extended to {2}'.format(OverlapKernelSize, old_range, SearchRange))
     if (ValidateInput):
         SearchRange = ValidateShiftRange(SearchRange, Image.shape, SearchROI)
         SearchROI = ValidateShiftROI(SearchROI, SearchRange, Image.shape)
     if SubgridShape is None:
         SubgridShape = (1,1)
     if debugMode:
-        logging.debug('ROIproc.FindCrosscorrPeak started. Search range: {0}, SearchROI: {1}, SubgridShape: {2}'.format(SearchRange, SearchROI, SubgridShape))
+        logger.debug('ROIproc.FindCrosscorrPeak started. Search range: {0}, SearchROI: {1}, SubgridShape: {2}'.format(SearchRange, SearchROI, SubgridShape))
     if np.prod(SubgridShape) == 1:
         if MaximizeReference:
             SearchROI = None
@@ -955,7 +957,7 @@ def FindCrosscorrPeak(Image, Reference, SearchRange, SearchROI=None, SubgridShap
                 ker2D[ridx] = ker_y[ridx]*ker_x
             minr, maxr, minc, maxc = i_y-OverlapKernelSize//2+1, i_y+OverlapKernelSize//2+1, j_x-OverlapKernelSize//2+1, j_x+OverlapKernelSize//2+1
             if minr < 0 or minc < 0 or maxr > CovarIJ.shape[0] or maxc > CovarIJ.shape[1]:
-                logging.debug('FindCrosscorrPeak computing convolution on trimmed area to fit covariance matrix size')
+                logger.debug('FindCrosscorrPeak computing convolution on trimmed area to fit covariance matrix size')
                 if minr < 0:
                     ker2D = ker2D[-minr:]
                     minr = 0
@@ -978,14 +980,14 @@ def FindCrosscorrPeak(Image, Reference, SearchRange, SearchROI=None, SubgridShap
         else:
             res = FindSubpixelPeak(Xcorr, TopLeftCoord=(SearchRange[0],SearchRange[2]), Method=SubpixelMethod, debugMode=debugMode)
         if debugMode:
-            logging.debug('FindCrosscorrPeak function returned ' + str(res))
+            logger.debug('FindCrosscorrPeak function returned ' + str(res))
         return res
     else:
-        logging.debug('Processing {0} subgrid regions'.format(np.prod(SubgridShape)))
+        logger.debug('Processing {0} subgrid regions'.format(np.prod(SubgridShape)))
         grid_x = np.linspace(SearchROI[1], SearchROI[3], num=SubgridShape[0]+1, endpoint=True, dtype=int)
         grid_y = np.linspace(SearchROI[0], SearchROI[2], num=SubgridShape[1]+1, endpoint=True, dtype=int)
         if debugMode:
-            logging.debug('SubROI array generated: x={0}; y={1}'.format(grid_x, grid_y))
+            logger.debug('SubROI array generated: x={0}; y={1}'.format(grid_x, grid_y))
         xp_all, yp_all, zp_all = [], [], []
         count_bad = 0
         for ix in range(SubgridShape[0]):
@@ -999,10 +1001,10 @@ def FindCrosscorrPeak(Image, Reference, SearchRange, SearchROI=None, SubgridShap
                     zp_all.append(cur_zp)
                 else:
                     if debugMode:
-                        logging.warning('SubROI [{0},{1}] with coordinates {2} returned analysis error - peak likely outside search range'.format(ix, iy, [grid_y[iy], grid_x[ix], grid_y[iy+1], grid_x[ix+1]]))
+                        logger.warning('SubROI [{0},{1}] with coordinates {2} returned analysis error - peak likely outside search range'.format(ix, iy, [grid_y[iy], grid_x[ix], grid_y[iy+1], grid_x[ix+1]]))
                     count_bad += 1
         if count_bad > 0:
-            logging.warning('Spatial crosscorrelation on ROI {0} divided in subroi grid of shape {1} '.format(SearchROI, SubgridShape) +\
+            logger.warning('Spatial crosscorrelation on ROI {0} divided in subroi grid of shape {1} '.format(SearchROI, SubgridShape) +\
                          'returned analysis error for {0}/{1} ROIs (presumably peak outside search range)'.format(count_bad, np.prod(SubgridShape)))
         if len(xp_all)>0:
             return np.mean(xp_all), np.mean(yp_all), np.mean(zp_all), np.std(xp_all), np.std(yp_all), np.std(zp_all)
@@ -1034,9 +1036,9 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
         config_folder = sf.GetFolderFromCompletePath(ConfigParams)
         if folder_root is None:
             folder_root = config_folder
-            logging.warn('ROIproc.LoadFromConfig: root folder inferred from configuration filename: ' + str(folder_root))
+            logger.warning('ROIproc.LoadFromConfig: root folder inferred from configuration filename: ' + str(folder_root))
         elif folder_root != config_folder:
-            logging.warn('ROIproc.LoadFromConfig: root folder from configuration file ({0}) is different from that inferred from configuration filename ({1})'.format(folder_root, config_folder))
+            logger.warning('ROIproc.LoadFromConfig: root folder from configuration file ({0}) is different from that inferred from configuration filename ({1})'.format(folder_root, config_folder))
     elif (type(ConfigParams) in [dict, collections.OrderedDict]):
         strlog += 'from dictionnary ({0} sections)'.format(len(ConfigParams.keys()))
     else:
@@ -1048,22 +1050,22 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
     if config.HasSection('General'):
         strlog += ' -- version {0}, generated by {1} on {2}'.format(config.Get('General', 'version', 'NP', str),
                         config.Get('General', 'generated_by', 'NP', str), config.Get('General', 'generated_on', 'NP', str))
-    logging.info(strlog)
+    logger.info(strlog)
     
     # MIfile
     if config.HasOption('MIfile', 'metadata_file'):
         miin_metadata = sf.GetAbsolutePath(config.Get('MIfile', 'metadata_file', None, str), root_path=folder_root)
     else:
         MIfile_keys = config.GetKeys('MIfile')
-        logging.info('ROIproc.LoadFromConfig no "metadata_file" key found in section [MIfile] of config file: loading metadata directly from config file section (keys: {0}, expected keys: {1})'.format(MIfile_keys, MI.GetMetadataKeys()))
+        logger.info('ROIproc.LoadFromConfig no "metadata_file" key found in section [MIfile] of config file: loading metadata directly from config file section (keys: {0}, expected keys: {1})'.format(MIfile_keys, MI.GetMetadataKeys()))
         if 'shape' not in MIfile_keys:
-            logging.warn('ROIproc.LoadFromConfig no "shape" key in [MIfile] section of config file: resulting MIfile object will likely be corrupted')
+            logger.warning('ROIproc.LoadFromConfig no "shape" key in [MIfile] section of config file: resulting MIfile object will likely be corrupted')
         miin_metadata = config.ToDict(section='MIfile')
     miin_fname = config.Get('MIfile', 'filename', None, str)
     if config.HasOption('MIfile', 'is_stack'):
         miin_isstack = config.Get('MIfile', 'is_stack', False, bool)
         if miin_isstack and (type(miin_fname) in [str]):
-            logging.warn('ROIproc.LoadFromConfig MIfile.is_stack={0} potentially inconsistent with MIfile.filename {1} of type {2}'.format(miin_isstack, miin_fname, type(miin_fname)))
+            logger.warning('ROIproc.LoadFromConfig MIfile.is_stack={0} potentially inconsistent with MIfile.filename {1} of type {2}'.format(miin_isstack, miin_fname, type(miin_fname)))
     else:
         miin_isstack = (type(miin_fname) not in [str])
     if miin_isstack:
@@ -1073,44 +1075,44 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
     else:
         mifile_info = 'MIfile ' + str(miin_fname)
         MIin = MI.MIfile(sf.GetAbsolutePath(miin_fname, root_path=folder_root), miin_metadata)
-    logging.debug('ROIproc.LoadFromConfig loading ' + str(mifile_info) + ' (metadata: ' + str(miin_metadata) + ')')
+    logger.debug('ROIproc.LoadFromConfig loading ' + str(mifile_info) + ' (metadata: ' + str(miin_metadata) + ')')
 
     # ROIs
     if config.HasSection('ROIs'):
         roi_num = config.Get('ROIs', 'number', None, int)
         if roi_num is not None:
-            logging.debug('ROIproc.LoadFromConfig loading {0} ROIs'.format(roi_num))
+            logger.debug('ROIproc.LoadFromConfig loading {0} ROIs'.format(roi_num))
         roi_maskfile = sf.GetAbsolutePath(config.Get('ROIs', 'mask_file', None, str), root_path=folder_root)
-        logging.debug('ROIproc.LoadFromConfig reading integer mask {0} (shape {1} expected)'.format(roi_maskfile, MIin.ImageShape()))
+        logger.debug('ROIproc.LoadFromConfig reading integer mask {0} (shape {1} expected)'.format(roi_maskfile, MIin.ImageShape()))
         roi_int_mask = MI.ReadBinary(roi_maskfile, MIin.ImageShape(), 'i')
         if roi_int_mask is None:
             ROImasks = None
-            logging.warn('ROIproc.LoadFromConfig error reading binary ROI masks from integer mask {0}'.format(roi_maskfile))
+            logger.warning('ROIproc.LoadFromConfig error reading binary ROI masks from integer mask {0}'.format(roi_maskfile))
         else:
             ROImasks = [roi_int_mask==b for b in range(np.max(roi_int_mask)+1)]
-            logging.debug('ROIproc.LoadFromConfig: {0} binary ROI masks loaded from integer mask {1} of shape {2}'.format(len(ROImasks), roi_maskfile, roi_int_mask.shape))
+            logger.debug('ROIproc.LoadFromConfig: {0} binary ROI masks loaded from integer mask {1} of shape {2}'.format(len(ROImasks), roi_maskfile, roi_int_mask.shape))
         ROImetadata = config.ToDict(section='ROIs')
         if config.HasOption('ROIs', 'coord_file'):
             roi_coord_file = sf.GetAbsolutePath(config.Get('ROIs', 'coord_file', '', str), root_path=folder_root)
             ROIcoords, ROInames, NormFact, ROIbb = iof.LoadROIcoords(roi_coord_file)
             ROImetadata['coords'] = np.array2string(ROIcoords, separator=',')
             ROImetadata['coord_names'] = ROInames
-            logging.debug('ROIproc.LoadFromConfig: ROI coordinates has shape {0} (coordinate names: {1})'.format(ROIcoords.shape, ROInames))
+            logger.debug('ROIproc.LoadFromConfig: ROI coordinates has shape {0} (coordinate names: {1})'.format(ROIcoords.shape, ROInames))
         else:
             ROIcoords, ROInames, NormFact, ROIbb = None, None, None, None
-            logging.info('ROIproc.LoadFromConfig: No ROIcoord file: ROI coordinates will be automatically generated')
+            logger.info('ROIproc.LoadFromConfig: No ROIcoord file: ROI coordinates will be automatically generated')
     else:
         ROImasks = None
         ROImetadata = None
         if config.HasSection('SALS'):
-            logging.info('ROIproc.LoadFromConfig: No ROIs section in configuration file. SALS section has been detected: ROIs will probably be inherited')
+            logger.info('ROIproc.LoadFromConfig: No ROIs section in configuration file. SALS section has been detected: ROIs will probably be inherited')
         else:
-            logging.warn('ROIproc.LoadFromConfig: No ROIs section in configuration file. ROIproc will be initialized with default ROI')
+            logger.warning('ROIproc.LoadFromConfig: No ROIs section in configuration file. ROIproc will be initialized with default ROI')
     
     # Times
     if config.HasOption('ImgTimes', 'values'):
         img_times = config.Get('ImgTimes', 'values', [1.], float)
-        logging.debug('ROIproc.LoadFromConfig: {0} image times loaded from config file: {1}'.format(len(img_times), img_times))
+        logger.debug('ROIproc.LoadFromConfig: {0} image times loaded from config file: {1}'.format(len(img_times), img_times))
     else:
         num_times = config.Get('ImgTimes', 'number', 0, str)
         imgtimes_fname = config.Get('ImgTimes', 'file', None, str)
@@ -1121,10 +1123,10 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
         imgtimes_usecol = config.Get('ImgTimes', 'usecol', 0, int)
         imgtimes_skiprow = config.Get('ImgTimes', 'skiprow', 0, int)
         img_times = iof.LoadImageTimes(imgtimes_fname, usecols=imgtimes_usecol, skiprows=imgtimes_skiprow, root_folder=None, return_unique=False)
-        logging.debug('ROIproc.LoadFromConfig: {0} image times loaded from file {1}, column {2} (expected: {3})'.format(len(img_times), imgtimes_fname, imgtimes_usecol, num_times))
+        logger.debug('ROIproc.LoadFromConfig: {0} image times loaded from file {1}, column {2} (expected: {3})'.format(len(img_times), imgtimes_fname, imgtimes_usecol, num_times))
     if config.HasOption('ExpTimes', 'values'):
         exp_times = config.Get('ExpTimes', 'values', [1.], float)
-        logging.debug('ROIproc.LoadFromConfig: {0} exposure times loaded from config file: {1}'.format(len(exp_times), exp_times))
+        logger.debug('ROIproc.LoadFromConfig: {0} exposure times loaded from config file: {1}'.format(len(exp_times), exp_times))
     else:
         num_exptimes = config.Get('ExpTimes', 'number', 0, str)
         exptimes_fname = sf.GetAbsolutePath(config.Get('ExpTimes', 'file', None, str), root_path=folder_root)
@@ -1135,10 +1137,10 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
         exptimes_usecol = config.Get('ExpTimes', 'usecol', 0, int)
         exptimes_skiprow = config.Get('ExpTimes', 'skiprow', 0, int)
         exp_times = iof.LoadImageTimes(exptimes_fname, usecols=exptimes_usecol, skiprows=exptimes_skiprow, root_folder=None, return_unique=True)
-        logging.debug('ROIproc.LoadFromConfig: {0} exposure times loaded from file {1}, column {2} (expected: {3})'.format(len(exp_times), exptimes_fname, exptimes_usecol, num_exptimes))
+        logger.debug('ROIproc.LoadFromConfig: {0} exposure times loaded from file {1}, column {2} (expected: {3})'.format(len(exp_times), exptimes_fname, exptimes_usecol, num_exptimes))
 
     ROI_proc = ROIproc(MIin, ROImasks, ROImetadata=ROImetadata, imgTimes=img_times, expTimes=exp_times)
-    logging.info('ROIproc object loaded!')
+    logger.info('ROIproc object loaded!')
         
     if runAnalysis:
         ROI_proc.RunFromConfig(config, AnalysisSection='Analysis', OutputSubfolder=outputSubfolder)
@@ -1191,16 +1193,16 @@ class ROIproc():
     def _loadTimes(self, imgTimes=None):
         if imgTimes is None:
             self.imgTimes = np.arange(0, self.MIinput.ImageNumber() * 1./self.MIinput.GetFPS(), 1./self.MIinput.GetFPS())
-            logging.debug('{0} image times automatically generated from MI metadata (fps={1}Hz)'.format(len(self.imgTimes), self.MIinput.GetFPS()))
+            logger.debug('{0} image times automatically generated from MI metadata (fps={1}Hz)'.format(len(self.imgTimes), self.MIinput.GetFPS()))
         else:
             if (len(imgTimes) < self.MIinput.ImageNumber()):
                 raise ValueError('Image times ({0}) should at least be as many as the image number ({1}).'.format(len(imgTimes), self.MIinput.ImageNumber()))
             elif (len(imgTimes) > self.MIinput.ImageNumber()):
-                logging.warn('More image times ({0}) than images ({1}). Only first {1} image times will be considered'.format(len(imgTimes), self.MIinput.ImageNumber()))
+                logger.warning('More image times ({0}) than images ({1}). Only first {1} image times will be considered'.format(len(imgTimes), self.MIinput.ImageNumber()))
                 self.imgTimes  = imgTimes[:self.MIinput.ImageNumber()]
             else:
                 self.imgTimes  = imgTimes
-                logging.debug('{0} image times loaded (Image number: {1})'.format(len(self.imgTimes), self.MIinput.ImageNumber()))
+                logger.debug('{0} image times loaded (Image number: {1})'.format(len(self.imgTimes), self.MIinput.ImageNumber()))
 
     def LoadPD(self, PDdata):
         if not sf.IsIterable(PDdata):
@@ -1210,12 +1212,12 @@ class ROIproc():
         if len(PDdata) < 2 or (not sf.IsIterable(PDdata[0]) and PDdata[0] is not None):
             PDdata = [PDdata, None]
         if PDdata[0] is not None and PDdata[1] is None:
-            logging.info('ROIproc.LoadPD called with single scalar array: interpreted as incoming intensity')
+            logger.info('ROIproc.LoadPD called with single scalar array: interpreted as incoming intensity')
         self.PDdata = PDdata
         for i in range(2):
             if sf.IsIterable(PDdata[i]):
                 if PDdata[i].ndim > 1:
-                    logging.warning('LoadPD: flattening multi-dimensional PD data')
+                    logger.warning('LoadPD: flattening multi-dimensional PD data')
                     PDdata[i] = PDdata[i].flatten()
 
     def LoadBkg(self, BkgCorr):
@@ -1227,12 +1229,12 @@ class ROIproc():
                 if self.HasBkgIavg(bkg_key=bkg_key):
                     if self.BkgCorr[bkg_key]['Iavg'].ndim > 1:
                         cur_shape = self.BkgCorr[bkg_key]['Iavg'].shape
-                        logging.warn('ROIproc.LoadBkg: {0} background has {1}d Iavg (shape: {2}). Averaging on all but last dimension'.format(bkg_key, len(cur_shape), cur_shape))
+                        logger.warning('ROIproc.LoadBkg: {0} background has {1}d Iavg (shape: {2}). Averaging on all but last dimension'.format(bkg_key, len(cur_shape), cur_shape))
                         self.BkgCorr[bkg_key]['Iavg'] = self.BkgCorr[bkg_key]['Iavg'].reshape(-1, cur_shape[-1]).mean(axis=0)
                 if self.HasBkgIraw(bkg_key=bkg_key):
                     if self.BkgCorr[bkg_key]['Iavg_raw'].ndim > 2:
                         cur_shape = self.BkgCorr[bkg_key]['Iavg_raw'].shape
-                        logging.warn('ROIproc.LoadBkg: {0} background has {1}d Iavg_raw (shape: {2}). Averaging on all but last two dimensions'.format(bkg_key, len(cur_shape), cur_shape))
+                        logger.warning('ROIproc.LoadBkg: {0} background has {1}d Iavg_raw (shape: {2}). Averaging on all but last two dimensions'.format(bkg_key, len(cur_shape), cur_shape))
                         self.BkgCorr[bkg_key]['Iavg_raw'] = self.BkgCorr[bkg_key]['Iavg_raw'].reshape(-1, cur_shape[-2], cur_shape[-1]).mean(axis=0)
     
     def HasBkg(self, bkg_key):
@@ -1279,11 +1281,11 @@ class ROIproc():
     def GetBkgIraw(self, bkg_key, exp_idx=-1):
         if self.HasBkgIraw(bkg_key=bkg_key):
             res = self.BkgCorr[bkg_key]['Iavg_raw']
-            #logging.debug('GetBkgIraw: raw {0} background has shape {1}. Exposure time to be extracted: {2}'.format(bkg_key, res.shape, exp_idx))
+            #logger.debug('GetBkgIraw: raw {0} background has shape {1}. Exposure time to be extracted: {2}'.format(bkg_key, res.shape, exp_idx))
             if exp_idx < 0:
                 return res
             elif exp_idx < len(res):
-                #logging.debug('GetBkgIraw: returning {0}-th exposure time for raw {1} background. Result has shape: {2}'.format(exp_idx, bkg_key, res[exp_idx].shape))
+                #logger.debug('GetBkgIraw: returning {0}-th exposure time for raw {1} background. Result has shape: {2}'.format(exp_idx, bkg_key, res[exp_idx].shape))
                 return res[exp_idx]
             else:
                 raise ValueError('Unable to get {0}-th exposure time in {1} dark background: {2} exposure times available'.format(exp_idx, bkg_key, len(res)))
@@ -1296,10 +1298,10 @@ class ROIproc():
     
     def GetBkgIbest(self, bkg_key, exp_idx, nobkg_res=None):
         if self.HasBkgIraw(bkg_key=bkg_key):
-            #logging.debug('GetBkgIbest found raw data for {0} background. Extracting {1}-th exposure time'.format(bkg_key, exp_idx))
+            #logger.debug('GetBkgIbest found raw data for {0} background. Extracting {1}-th exposure time'.format(bkg_key, exp_idx))
             return self.GetBkgIraw(bkg_key=bkg_key, exp_idx=exp_idx)
         elif self.HasBkgIavg(bkg_key=bkg_key):
-            logging.debug('GetBkgIbest found only averaged data for {0} background. Renormalizing it to map it to {1}-th exposure time ({2}ms)'.format(bkg_key, exp_idx, self.GetExptimes(exp_idx=exp_idx, corr=exp_idx)))
+            logger.debug('GetBkgIbest found only averaged data for {0} background. Renormalizing it to map it to {1}-th exposure time ({2}ms)'.format(bkg_key, exp_idx, self.GetExptimes(exp_idx=exp_idx, corr=exp_idx)))
             return self.GetBkgIavg(bkg_key=bkg_key, texp=self.GetExptimes(exp_idx=exp_idx, corr=exp_idx))
         else:
             return nobkg_res
@@ -1331,7 +1333,7 @@ class ROIproc():
         elif PDidx < len(res):
             res = res[PDidx]
             if calc_avg and sf.IsIterable(res):
-                #logging.debug('ROIproc.GetBkgPDdata: now averaging on {0} available PD datapoints for {1} background (channel {2})'.format(len(res), bkg_key, PDidx))
+                #logger.debug('ROIproc.GetBkgPDdata: now averaging on {0} available PD datapoints for {1} background (channel {2})'.format(len(res), bkg_key, PDidx))
                 res = np.mean(res)
             return res
         else:
@@ -1474,11 +1476,11 @@ class ROIproc():
         
         if self.CountEmptyROIs() > 0:
             if self.CountValidROIs() > 0:
-                logging.warning('There are {0} out of {1} empty masks'.format(self.CountEmptyROIs(), self.CountROIs()))
+                logger.warning('There are {0} out of {1} empty masks'.format(self.CountEmptyROIs(), self.CountROIs()))
             else:
-                logging.error('ROI mask is empty (no valid ROIs found)')
+                logger.error('ROI mask is empty (no valid ROIs found)')
         else:
-            logging.info('Set {0} valid ROIs'.format(self.CountROIs()))
+            logger.info('Set {0} valid ROIs'.format(self.CountROIs()))
             
         if ROIcoords is None:
             ROIcoords = np.arange(self.CountROIs())
@@ -1493,7 +1495,7 @@ class ROIproc():
         
     def UpdateBBmargin(self, BoundingBoxMargin):
         if BoundingBoxMargin<0:
-            logging.error('Bounding box margin cannot be negative. Set to 0')
+            logger.error('Bounding box margin cannot be negative. Set to 0')
             BoundingBoxMargin = 0
         self.BoundingBoxMargin = BoundingBoxMargin
         self.BoundingBox = FindBoundingBoxROI(self.ROI_masks, BoundingBoxMargin)
@@ -1512,7 +1514,7 @@ class ROIproc():
                 else:
                     self.ROI_masks_crop.append(np.ones((cur_bb[2]-cur_bb[0],cur_bb[3]-cur_bb[1])))
             else:
-                logging.debug('ROI {0} is empty'.format(ridx))
+                logger.debug('ROI {0} is empty'.format(ridx))
                 self.ROIboundingBoxes.append([0, 0, self.BoundingBox[2]-self.BoundingBox[0], self.BoundingBox[3]-self.BoundingBox[1]])
                 self.ROI_masks_crop.append(np.zeros((self.BoundingBox[2]-self.BoundingBox[0], self.BoundingBox[3]-self.BoundingBox[1]), dtype=np.dtype('b')))
                 trivial_cropbb = False
@@ -1521,7 +1523,7 @@ class ROIproc():
             self.ROI_masks_crop = None
             
     def SetExptimeCorrFactor(self, corrFactor):
-        logging.warn('ROIproc: changing exposure time correction factor from {0:.4f} to {1:.4f} ms'.format(self.ExpTimeCorrFactor, corrFactor))
+        logger.warning('ROIproc: changing exposure time correction factor from {0:.4f} to {1:.4f} ms'.format(self.ExpTimeCorrFactor, corrFactor))
         self.ExpTimeCorrFactor = corrFactor
 
     def SetExptimes(self, expTimes):
@@ -1530,7 +1532,7 @@ class ROIproc():
                 float_expt = float(expTimes)
                 expTimes = [float_expt]  # if expTimes is a scalar, turn it into a 1-element list
             except:
-                logging.error('ROIproc.SetExptimes() called with non-numeric argument: ' + str(expTimes))
+                logger.error('ROIproc.SetExptimes() called with non-numeric argument: ' + str(expTimes))
                 expTimes = []
         expTimes = np.asarray(expTimes)
         if expTimes.size > 0:
@@ -1539,11 +1541,11 @@ class ROIproc():
             #assert np.all(np.diff(expTimes) >= 0), 'Exposure times ' + str(expTimes) + ' must be sorted!'
             self.expTimes = np.asarray(sorted(_exps))
             if len(self.expTimes) > 1:
-                logging.debug('Set {0} exptimes, sorted from {1} to {2}'.format(len(self.expTimes), self.expTimes[0], self.expTimes[-1]))
+                logger.debug('Set {0} exptimes, sorted from {1} to {2}'.format(len(self.expTimes), self.expTimes[0], self.expTimes[-1]))
             else:
-                logging.debug('Set one single exposure time: {0}'.format(self.expTimes[0]))
+                logger.debug('Set one single exposure time: {0}'.format(self.expTimes[0]))
         else:
-            logging.error('ROIproc.SetExptimes() called with empty expTimes list: ' + str(expTimes))
+            logger.error('ROIproc.SetExptimes() called with empty expTimes list: ' + str(expTimes))
 
     def IsROIvalid(self, ROIidx):
         return self.ROI_maskSizes[ROIidx]>0
@@ -1631,10 +1633,10 @@ class ROIproc():
             Iavg = np.loadtxt(Iavg_fpath, **self.savetxt_kwargs)
             if (Iavg.shape[1] > skipcols):
                 Iavg = Iavg[:,skipcols:].T
-                logging.debug('Loading average intensity data from {0}: output has shape {1}'.format(Iavg_fpath, Iavg.shape))
+                logger.debug('Loading average intensity data from {0}: output has shape {1}'.format(Iavg_fpath, Iavg.shape))
             else:
                 Iavg = None
-                logging.warn('Loading average intensity data from {0} failed (column number {1} not exceeding columns to be skipped, {2}): None returned'.format(Iavg_fpath, Iavg.shape[1], skipcols))
+                logger.warning('Loading average intensity data from {0} failed (column number {1} not exceeding columns to be skipped, {2}): None returned'.format(Iavg_fpath, Iavg.shape[1], skipcols))
         else:
             Iavg = None
         if Iavg is None:
@@ -1646,19 +1648,19 @@ class ROIproc():
                 if (Iav_allexp.shape[1] > skipcols):
                     Iav_allexp = Iav_allexp[:,skipcols:].T
                     Iav_allexp = np.expand_dims(Iav_allexp, axis=1)
-                    logging.debug('Loading raw average intensity data from {0}: output has shape {1}'.format(Iavraw_fpath, Iav_allexp.shape))
+                    logger.debug('Loading raw average intensity data from {0}: output has shape {1}'.format(Iavraw_fpath, Iav_allexp.shape))
                 else:
                     Iav_allexp = None
-                    logging.warn('Loading raw average intensity data from {0} failed (column number {1} not exceeding columns to be skipped, {2}): None returned'.format(Iavraw_fpath, Iav_allexp.shape[1], skipcols))
+                    logger.warning('Loading raw average intensity data from {0} failed (column number {1} not exceeding columns to be skipped, {2}): None returned'.format(Iavraw_fpath, Iav_allexp.shape[1], skipcols))
         Iexp_fpath = os.path.join(outFolder, 'exptimes.dat')
         if os.path.isfile(Iexp_fpath):
             best_exptimes = np.loadtxt(Iexp_fpath, **self.savetxt_kwargs)
             if (best_exptimes.shape[1] > skipcols):
                 best_exptimes = best_exptimes[:,skipcols:].T
-                logging.debug('Loading best exposure times from {0}: output has shape {1}'.format(Iexp_fpath, best_exptimes.shape))
+                logger.debug('Loading best exposure times from {0}: output has shape {1}'.format(Iexp_fpath, best_exptimes.shape))
             else:
                 best_exptimes = None
-                logging.warn('Loading best exposure times from {0} failed (column number {1} not exceeding columns to be skipped, {2}): None returned'.format(Iexp_fpath, best_exptimes.shape[1], skipcols))
+                logger.warning('Loading best exposure times from {0} failed (column number {1} not exceeding columns to be skipped, {2}): None returned'.format(Iexp_fpath, best_exptimes.shape[1], skipcols))
         else:
             best_exptimes = None
                 
@@ -1709,9 +1711,9 @@ class ROIproc():
                     if (self.DebugMode):
                         if (np.any(AvgRes[i]<0)):
                             min_idx = np.argmin(AvgRes[i])
-                            logging.warn('Negative cross product value (image1: {0}, image2: {1}, ROI{2} avg: {3})'.format(stack1[i], stack2[i], min_idx, 
+                            logger.warning('Negative cross product value (image1: {0}, image2: {1}, ROI{2} avg: {3})'.format(stack1[i], stack2[i], min_idx, 
                                                                                                                            AvgRes[i][min_idx]))
-                            logging.debug('   >>> Debug output for ROIAverage function:\n'
+                            logger.debug('   >>> Debug output for ROIAverage function:\n'
                                           + str(ROIAverage(np.multiply(self.GetImage(stack1[i], buffer=imgs), self.GetImage(stack2[i], buffer=imgs), dtype=np.float64), 
                                                            self.ROI_masks_crop, boolMask=True, norm=self.ROI_maskSizes, BoundingBoxes=use_bb, debug=True)))
         else:
@@ -1719,27 +1721,27 @@ class ROIproc():
                 imgs = self.ReadMI()
             if self.DebugMode:
                 if len(stack1) < 100:
-                    logging.debug('ROIproc.ROIaverageProduct processing buffer with {0} images. First stack ({1} indexes): {2}'.format(len(imgs), len(stack1), stack1))
+                    logger.debug('ROIproc.ROIaverageProduct processing buffer with {0} images. First stack ({1} indexes): {2}'.format(len(imgs), len(stack1), stack1))
                 else:
-                    logging.debug('ROIproc.ROIaverageProduct processing buffer with {0} images. First stack ({1} indexes): [{2},{3},...,{4},{5}]'.format(len(imgs), 
+                    logger.debug('ROIproc.ROIaverageProduct processing buffer with {0} images. First stack ({1} indexes): [{2},{3},...,{4},{5}]'.format(len(imgs), 
                                                                                                     len(stack1), stack1[0], stack1[1], stack1[-2], stack1[-1]))
             if stack2 is None:
                 if self.DebugMode:
-                    logging.debug('No second stack: averaging single images')
+                    logger.debug('No second stack: averaging single images')
                 cur_stack = imgs[stack1]
             elif np.array_equal(stack1, stack2):
                 if self.DebugMode:
-                    logging.debug('Equal stacks provided: averaging squared single images')
+                    logger.debug('Equal stacks provided: averaging squared single images')
                 cur_stack = np.square(imgs[stack1], dtype=np.float64)
             else:
                 if self.DebugMode:
                     if len(stack2) < 100:
-                        logging.debug('Second stack ({0} indexes): {1}'.format(len(stack2), stack2))
+                        logger.debug('Second stack ({0} indexes): {1}'.format(len(stack2), stack2))
                     else:
-                        logging.debug('Second stack ({0} indexes): [{1},{2},...,{3},{4}]'.format(len(stack2), stack2[0], stack2[1], stack2[-2], stack2[-1]))
+                        logger.debug('Second stack ({0} indexes): [{1},{2},...,{3},{4}]'.format(len(stack2), stack2[0], stack2[1], stack2[-2], stack2[-1]))
                 cur_stack = np.multiply(imgs[stack1], imgs[stack2], dtype=np.float64)
             if self.DebugMode:
-                logging.debug('ROIproc.ROIaverageProduct averaging stack1=' + str(stack1) + ' and stack2=' + str(stack2) + ' in debug mode...')
+                logger.debug('ROIproc.ROIaverageProduct averaging stack1=' + str(stack1) + ' and stack2=' + str(stack2) + ' in debug mode...')
                 AvgRes, NormList = ROIAverage(cur_stack, self.ROI_masks_crop, boolMask=True, norm=self.ROI_maskSizes, BoundingBoxes=use_bb, debug=True)
             else:
                 AvgRes, NormList = ROIAverage(cur_stack, self.ROI_masks_crop, boolMask=True, norm=self.ROI_maskSizes, BoundingBoxes=use_bb)
@@ -1775,12 +1777,12 @@ class ROIproc():
         if len(t1) != len(t2):
             if len(t1)==1:
                 t1 = t1*len(t2)
-                logging.info('ROIproc.CalcCorrelation(): single first time ({0}) replicated {1} times to match length of second time ({2}).'.format(t1[0], len(t1), len(t2)))
+                logger.info('ROIproc.CalcCorrelation(): single first time ({0}) replicated {1} times to match length of second time ({2}).'.format(t1[0], len(t1), len(t2)))
             elif len(t2)==1:
                 t2 = t2*len(t1)
-                logging.info('ROIproc.CalcCorrelation(): single second time ({0}) replicated {1} times to match length of second time ({2}).'.format(t2[0], len(t2), len(t1)))
+                logger.info('ROIproc.CalcCorrelation(): single second time ({0}) replicated {1} times to match length of second time ({2}).'.format(t2[0], len(t2), len(t1)))
             else:
-                logging.warning('ROIproc.CalcCorrelation(): number of first times ({0}) must match that of second times ({1}). Longer list will be cropped'.format(len(t1), len(t2)))
+                logger.warning('ROIproc.CalcCorrelation(): number of first times ({0}) must match that of second times ({1}). Longer list will be cropped'.format(len(t1), len(t2)))
                 common_len = min(len(t1), len(t2))
                 t1 = t1[:common_len]
                 t2 = t2[:common_len]
@@ -1811,13 +1813,13 @@ class ROIproc():
         '''
         if normExptime and self.ExpTimeCorrFactor != 0:
             if CorrExptime:
-                logging.info('ROIproc.FindBestExptimes: Correcting exposure times with factor dt={0:.4f} ms'.format(self.ExpTimeCorrFactor))
+                logger.info('ROIproc.FindBestExptimes: Correcting exposure times with factor dt={0:.4f} ms'.format(self.ExpTimeCorrFactor))
             else:
-                logging.info('ROIproc.FindBestExptimes: Disregarding correction time factor dt={0:.4f} ms. Normalizing intensities with nominal exposure times'.format(self.ExpTimeCorrFactor))
+                logger.info('ROIproc.FindBestExptimes: Disregarding correction time factor dt={0:.4f} ms. Normalizing intensities with nominal exposure times'.format(self.ExpTimeCorrFactor))
         if AverageIntensities.ndim < 3:
             tmp_shape = AverageIntensities.shape
             AverageIntensities = AverageIntensities.reshape((self.NumTimes(), self.NumExpTimes(), -1))
-            logging.debug('FindBestExptimes: array with raw intensities reshaped from {0} to {1} ({2} times, {3} exptimes)'.format(tmp_shape, AverageIntensities.shape, self.NumTimes(), self.NumExpTimes()))
+            logger.debug('FindBestExptimes: array with raw intensities reshaped from {0} to {1} ({2} times, {3} exptimes)'.format(tmp_shape, AverageIntensities.shape, self.NumTimes(), self.NumExpTimes()))
         ROIavgs_best = np.zeros((self.NumTimes(), AverageIntensities.shape[-1]), dtype=float)
         BestExptime_Idx = -1 * np.ones_like(ROIavgs_best, dtype=int)
         if debug_logfile is not None:
@@ -1907,7 +1909,7 @@ class ROIproc():
             if all_avg.shape[0] % (self.NumTimes() * self.NumExpTimes()) != 0:
                 limit_len = self.NumTimes() * self.NumExpTimes()
                 all_avg = all_avg[:limit_len]
-                logging.warning('Number of images ({0}) is not a multiple of exposure times ({1}). '.format(self.ImageNumber(), self.NumExpTimes()) + 
+                logger.warning('Number of images ({0}) is not a multiple of exposure times ({1}). '.format(self.ImageNumber(), self.NumExpTimes()) + 
                                 'Average intensity output of shape {0} cannot be reshaped using number of times ({1}) '.format(all_avg.shape, self.NumTimes()) +
                                 'and exposure times ({1}). Restricting SLS analysis to first {0} images'.format(self.NumExpTimes(), limit_len))
             ROIavgs_allExp = all_avg.reshape((self.NumTimes(), self.NumExpTimes(), -1))
@@ -1922,7 +1924,7 @@ class ROIproc():
                 for tidx in range(ROIavgs_best.shape[0]):
                     cur_mon = self.GetPDdata(chIdx=0, tidx=tidx, tgroup_len=self.NumExpTimes())
                     if cur_mon is None:
-                        logging.warning('No monitor PD data available for {0}-th sweep of {1} exposure times each ({2} PD datapoints total)'.format(tidx, self.NumExpTimes(), len(self.PDdata[0])))
+                        logger.warning('No monitor PD data available for {0}-th sweep of {1} exposure times each ({2} PD datapoints total)'.format(tidx, self.NumExpTimes(), len(self.PDdata[0])))
                     else:
                         if corr_bkg and self.HasDarkBkgPDdata():
                             cur_mon -= self.GetDarkBkgPDdata(0, calc_avg=True)
@@ -1949,31 +1951,31 @@ class ROIproc():
                                     if opt_resc_trans:
                                         cur_trans = self.GetPDdata(chIdx=1, tidx=tidx, tgroup_len=self.NumExpTimes())
                                         if cur_trans is None:
-                                            logging.warning('No transmitted PD data available for {0}-th sweep of {1} exposure times each ({2} PD datapoints total)'.format(tidx, self.NumExpTimes(), len(self.PDdata[1])))
+                                            logger.warning('No transmitted PD data available for {0}-th sweep of {1} exposure times each ({2} PD datapoints total)'.format(tidx, self.NumExpTimes(), len(self.PDdata[1])))
                                         elif self.HasDarkBkgPDdata():
                                             cur_opt_normf = (cur_trans - self.GetDarkBkgPDdata(1, calc_avg=True)) / (self.GetOptBkgPDdata(1, calc_avg=True) - self.GetDarkBkgPDdata(1, calc_avg=True))
                                         else:
                                             cur_opt_normf = cur_trans / self.GetOptBkgPDdata(1, calc_avg=True)
                                     cur_opt_normf *= PDmon[tidx] / opt_mon
                                     if verbose > 1:
-                                        logging.debug('{0}-th time: sample ({1}) and Opt ({2}) PD data used to compute weight of optical background: {3}'.format(tidx, 
+                                        logger.debug('{0}-th time: sample ({1}) and Opt ({2}) PD data used to compute weight of optical background: {3}'.format(tidx, 
                                                         [self.GetPDdata(chIdx=0, tidx=tidx, tgroup_len=self.NumExpTimes()), cur_trans],
                                                         [self.GetOptBkgPDdata(0, calc_avg=True), self.GetOptBkgPDdata(1, calc_avg=True)], cur_opt_normf))
                             if verbose > 1:
-                                logging.debug('Now updating baseline ({0}th time, {1}th roi) with optical background correction ({2}) multiplied by correction factor {3}'.format(tidx,ridx,cur_opt[ridx],cur_opt_normf))
+                                logger.debug('Now updating baseline ({0}th time, {1}th roi) with optical background correction ({2}) multiplied by correction factor {3}'.format(tidx,ridx,cur_opt[ridx],cur_opt_normf))
                             Ibase[tidx,ridx] += cur_opt[ridx] * cur_opt_normf
                             
             for tidx in range(ROIavgs_best.shape[0]):
                 for ridx in range(ROIavgs_best.shape[1]):
                     if verbose > 1:
-                        logging.debug('Now updating normalization ({0}th time, {1}th roi) with {2}-th exposure time (best). Current value {3} will be multiplied by {4}'.format(tidx,ridx,BestExptime_Idx[tidx,ridx],Inorm[tidx,ridx],self.GetExptimes(exp_idx=BestExptime_Idx[tidx,ridx], corr=CorrExptime)))
+                        logger.debug('Now updating normalization ({0}th time, {1}th roi) with {2}-th exposure time (best). Current value {3} will be multiplied by {4}'.format(tidx,ridx,BestExptime_Idx[tidx,ridx],Inorm[tidx,ridx],self.GetExptimes(exp_idx=BestExptime_Idx[tidx,ridx], corr=CorrExptime)))
                     Inorm[tidx,ridx] *= self.GetExptimes(exp_idx=BestExptime_Idx[tidx,ridx], corr=CorrExptime)
             ROIavgs_best = (ROIavgs_best - Ibase) / Inorm
 
             if saveFolder is not None:
                 self.SaveIavg(saveFolder, ROIavgs_best, [ROIavgs_allExp, BestExptime_Idx], [Inorm, Ibase], CorrExptime=CorrExptime)
             
-            logging.debug('ROIproc.doSLS: output saved')
+            logger.debug('ROIproc.doSLS: output saved')
 
             # TODO: time average SLS
         
@@ -1983,7 +1985,7 @@ class ROIproc():
             strlog += ', no buffer images'
         else:
             strlog += ', buffer images (shape {0})'.format(buf_images.shape)
-        logging.debug(strlog)
+        logger.debug(strlog)
         
         return ROIavgs_allExp, ROIavgs_best, BestExptime_Idx, buf_images
 
@@ -2366,7 +2368,7 @@ class ROIproc():
         if out_fname is None:
             out_fname = 'ROIprocConfig.ini'
         sf.CheckCreateFolder(outFolder)
-        logging.info('ROIproc configuration exported to folder {0}'.format(outFolder))
+        logger.info('ROIproc configuration exported to folder {0}'.format(outFolder))
         self.ExportROIs(outFolder)
         ini_fpath = os.path.join(outFolder, out_fname)
         np.savetxt(os.path.join(outFolder, self.out_names['imgTimes']), self.imgTimes)
@@ -2463,7 +2465,7 @@ class ROIproc():
         if config.HasSection(AnalysisSection):
 
             an_type = config.Get(AnalysisSection, 'type','UNKNOWN', str)
-            logging.info('ROIproc.RunFromConfig running {0} analysis'.format(an_type))
+            logger.info('ROIproc.RunFromConfig running {0} analysis'.format(an_type))
 
             if an_type=='DLS':
                 out_folder = sf.GetAbsolutePath(config.Get(AnalysisSection, 'out_folder', '', str), root_path=folder_root)
@@ -2492,7 +2494,7 @@ class ROIproc():
                 self.doDLS(new_out_folder, lagtimes=lagtimes, reftimes=reftimes, drift_corr=drift_corr, no_buffer=no_buffer, 
                                force_SLS=force_SLS, save_transposed=save_transposed, include_negative_lags=include_negative_lags, 
                                export_configparams=export_configparams, g2m1_averageN=g2m1_averageN, g2m1_reterr=g2m1_reterr)
-                logging.info('DLS analysis run and saved to folder {0}'.format(new_out_folder))
+                logger.info('DLS analysis run and saved to folder {0}'.format(new_out_folder))
 
             if an_type=='SLS':
                 out_folder = sf.GetAbsolutePath(config.Get(AnalysisSection, 'out_folder', '', str), root_path=folder_root)
@@ -2505,8 +2507,8 @@ class ROIproc():
                 if 'General' not in export_configparams:
                     export_configparams['General'] = {'generated_by' : 'ROIproc.RunFromConfig(SLS)'}
                 self.doSLS(new_out_folder, no_buffer=no_buffer, force_calc=True)
-                logging.info('SLS analysis run and saved to folder {0}'.format(new_out_folder))            
+                logger.info('SLS analysis run and saved to folder {0}'.format(new_out_folder))            
             else:
-                logging.warn('ROIproc.RunFromConfig ERROR: unknown analysis type {0}'.format(an_type))
+                logger.warning('ROIproc.RunFromConfig ERROR: unknown analysis type {0}'.format(an_type))
         else:
-            logging.warn('ROIproc.RunFromConfig ERROR: analysis section {0} not found'.format(AnalysisSection))
+            logger.warning('ROIproc.RunFromConfig ERROR: analysis section {0} not found'.format(AnalysisSection))

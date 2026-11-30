@@ -3,6 +3,8 @@ import os
 import logging
 from DSH import Config, MIfile, CorrMaps, VelMaps, NonAffMaps, SharedFunctions
 
+logger = logging.getLogger(__name__)
+
 
 def _remove_log_handlers(root):
     """Removes all handlers of the root logger, closing the log files opened by _set_log_file()"""
@@ -106,7 +108,7 @@ def _run():
                     crop_roi = conf.Get(cur_sec, 'crop_roi', None, int)
                     
                     _set_log_file(out_folder, g_params['log_suffix'])
-                    logging.info('Now starting analysis in folder ' + str(out_folder))
+                    logger.info('Now starting analysis in folder ' + str(out_folder))
                     
                     # Initialize image and correlation files
                     mi_file = MIfile.MIfile(mi_fname, meta_fname)
@@ -155,7 +157,7 @@ def _run():
                         print('   ...all done!')
     
                     # Free up memory
-                    logging.info('Analysis in folder ' + str(out_folder) + ' completed. Freeing up memory and moving on...')
+                    logger.info('Analysis in folder ' + str(out_folder) + ' completed. Freeing up memory and moving on...')
                     mi_file = None
                     corr_maps = None
                     vel_maps = None
@@ -179,7 +181,7 @@ def _run():
                         print(' - ' + str(cur_sec) + ': working in folder ' + str(cur_outFolder) + '...')
             
                     _set_log_file(cur_outFolder, g_params['log_suffix'])
-                    logging.info('Correlation maps from folders ' + str(fw_corr_folder) + ' and ' + str(bk_corr_folder) +\
+                    logger.info('Correlation maps from folders ' + str(fw_corr_folder) + ' and ' + str(bk_corr_folder) +\
                                  ' processed to compute NonAffMaps to be saved in folder ' + str(cur_outFolder))
                     
                     # Initialize NonAffMaps object
@@ -187,14 +189,14 @@ def _run():
                                                       CorrMaps.LoadFromConfig(os.path.join(bk_corr_folder, 'CorrMapsConfig.ini')),\
                                                       cur_outFolder, **SharedFunctions.filter_kwdict_funcparams(naffmap_kw, NonAffMaps.NonAffMaps.__init__))
                     
-                    logging.info('NonAffMaps object initialized. Now computing maps')
+                    logger.info('NonAffMaps object initialized. Now computing maps')
 
                     naff_maps.Compute()
                     
                     if ('-silent' not in cmd_list):
                         print('   ...all done!')
                     
-                    logging.info('All NonAffMaps saved to folder ' + str(cur_outFolder))
+                    logger.info('All NonAffMaps saved to folder ' + str(cur_outFolder))
                     naff_maps = None
 
 

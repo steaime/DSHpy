@@ -28,6 +28,13 @@ python -m pip install -e .
 
  In addition, the package includes one module (SALS) to process small angle light scattering data. One tutorial is dedicated to SALS analysis using this python package.
 
+ DSHpy reports progress and problems through Python's `logging` module, with one logger per module (`DSH.CorrMaps`, `DSH.VelMaps`, ...). Warnings are printed by default; to also see the progress messages, in a script or notebook:
+```python
+import logging
+logging.basicConfig(level=logging.INFO)          # all messages from INFO up
+logging.getLogger('DSH').setLevel(logging.DEBUG) # more details from DSHpy only
+```
+
 
 ## License
  DSHpy is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version (SPDX: `GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full text.

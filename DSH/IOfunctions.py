@@ -6,6 +6,8 @@ import numpy as np
 from DSH import Config as cf
 from DSH import SharedFunctions as sf
 
+logger = logging.getLogger(__name__)
+
 def DictToIni(dict_to_export, out_filename, section_name=None):
     """Exports dictionary to text file
 
@@ -132,7 +134,7 @@ def ReadCIfile(fpath, time_colidx=1, delimiter='\t', comments='#', line_range=No
         read_lagidx = [i for i in range(*col_range) if time_colidx+1+i < len(hdr_line)]
         usecols = list(range(time_colidx+1)) + [time_colidx+1+i for i in read_lagidx]
         lagidx_list = [lagidx_list[i] for i in read_lagidx]
-        logging.debug('ReadCIfile reading custom lagtime range: {0}. {1} columns inferred from header. {2}/{1} columns to be read: {3}'.format(col_range, len(hdr_line), len(usecols), usecols))
+        logger.debug('ReadCIfile reading custom lagtime range: {0}. {1} columns inferred from header. {2}/{1} columns to be read: {3}'.format(col_range, len(hdr_line), len(usecols), usecols))
     if line_range is None and line_step==1:
         data = np.loadtxt(fpath, delimiter=delimiter, comments=comments, skiprows=1, ndmin=2, usecols=usecols)
     else:
@@ -151,7 +153,7 @@ def ReadCIfile(fpath, time_colidx=1, delimiter='\t', comments='#', line_range=No
         with open(fpath) as f:
             iter = (line for line in f if read_line(line))
             data = np.genfromtxt(iter, delimiter=delimiter, comments=comments, skip_header=1, ndmin=2, usecols=usecols)
-        logging.debug('ReadCIfile reading custom line range: {0}. {1} times loaded'.format(line_range, data.shape[0]))
+        logger.debug('ReadCIfile reading custom line range: {0}. {1} times loaded'.format(line_range, data.shape[0]))
     times = data[:,time_colidx]
     cI_data = data[:,time_colidx+1:]
     return cI_data, times, lagidx_list
@@ -191,7 +193,7 @@ def OpenG2M1s(froot, expt_idx=None, roi_idx=None, fname_prefix='g2m1_', time_col
         res.append(res_g2m1[:,1::2].T)
         lagtimes.append(res_g2m1[:,::2].T)
         imgtimes.append(np.asarray([sf.FirstFloatInStr(res_hdr[j]) for j in range(1, len(res_hdr), 2)]))
-    logging.debug('DSH.IOfunctions.OpenG2M1s: {0} g2-1 functions loaded from {1} ROIs found in folder {2}'.format(len(res), len(fnames_list), froot))
+    logger.debug('DSH.IOfunctions.OpenG2M1s: {0} g2-1 functions loaded from {1} ROIs found in folder {2}'.format(len(res), len(fnames_list), froot))
     return res, lagtimes, imgtimes, ROI_list, exptime_list
 
 def LoadImageTimes(img_times_source, usecols=0, skiprows=1, root_folder=None, return_unique=False, squeeze=False):
@@ -225,7 +227,7 @@ def LoadImageTimes(img_times_source, usecols=0, skiprows=1, root_folder=None, re
                 res = np.loadtxt(fpath, dtype=float, usecols=usecols, skiprows=skiprows, ndmin=2)
             else:
                 res = None
-                logging.warning('DSH.SALS.LoadImageTimes(): file ' + str(fpath) + ' incompatible with usecols ' + str(usecols) + '. Returning default value ' + str(res))
+                logger.warning('DSH.SALS.LoadImageTimes(): file ' + str(fpath) + ' incompatible with usecols ' + str(usecols) + '. Returning default value ' + str(res))
         else:
             res = np.empty(shape=(0,), dtype=float)
             for cur_f in img_times_source:
@@ -236,13 +238,13 @@ def LoadImageTimes(img_times_source, usecols=0, skiprows=1, root_folder=None, re
                 if sf.CountFileColumns(fpath, singlerow=True, row_index=skiprows) > max_col:
                     res = np.append(res, np.loadtxt(fpath, dtype=float, usecols=usecols, skiprows=skiprows, ndmin=2))
                 else:
-                    logging.warning('DSH.SALS.LoadImageTimes(): file ' + str(fpath) + ' incompatible with usecols ' + str(usecols) + '. Skipping file from list')
+                    logger.warning('DSH.SALS.LoadImageTimes(): file ' + str(fpath) + ' incompatible with usecols ' + str(usecols) + '. Skipping file from list')
             if len(res)<=0:
                 res = None
-                logging.warning('DSH.SALS.LoadImageTimes(): no ok file in list ' + str(img_times_source) + ' returning default value ' + str(res))
+                logger.warning('DSH.SALS.LoadImageTimes(): no ok file in list ' + str(img_times_source) + ' returning default value ' + str(res))
     else:
         res = None
-        logging.debug('DSH.SALS.LoadImageTimes(): no file specified. Returning default value ' + str(res))
+        logger.debug('DSH.SALS.LoadImageTimes(): no file specified. Returning default value ' + str(res))
     if res is not None:
         if squeeze:
             res = np.squeeze(res)
@@ -254,7 +256,7 @@ def LoadROIcoords(file_name, delimiter='\t', comments='#'):
     data, hdr = LoadResFile(file_name, readHeader=True, isolateFirst=0, delimiter=delimiter, comments=comments)
     num_coords = data.shape[1]-5
     if num_coords <= 0:
-        logging.error('IOfunctions.LoadROIcoords() : error loading file ' + str(file_name) + ' at least 6 columns expected in data (shape=' + str(data.shape) + ')')
+        logger.error('IOfunctions.LoadROIcoords() : error loading file ' + str(file_name) + ' at least 6 columns expected in data (shape=' + str(data.shape) + ')')
         return None, None, None, None
     else:
         ROIcoords = np.squeeze(data[:,:num_coords])

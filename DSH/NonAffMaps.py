@@ -1,6 +1,6 @@
 import os
 import numpy as np
-import scipy as sp
+from scipy import ndimage
 from scipy import signal
 import logging
 
@@ -9,8 +9,10 @@ from DSH import MIstack as MIs
 from DSH import Config as cf
 from DSH import SharedFunctions as sf
 
+logger = logging.getLogger(__name__)
+
 def _get_kw_from_config(conf=None, section='naffmap_parameters'):
-    logging.info('Loading NonAffMaps initialization parameter from section of a Config object : ' + str(conf))
+    logger.info('Loading NonAffMaps initialization parameter from section of a Config object : ' + str(conf))
     # Read options for velocity calculation from DSH.Config object
     def_kw = {'qz_fw':0.0,\
               'qz_bk':1.0,\
@@ -22,7 +24,7 @@ def _get_kw_from_config(conf=None, section='naffmap_parameters'):
                'smooth_kernel_specs':None,\
                'norm_range':None}
     if (conf is None):
-        logging.debug('Default configuration returned')
+        logger.debug('Default configuration returned')
         return def_kw
     else:
         ret_kw = {'qz_fw':conf.Get(section, 'qz_fw', def_kw['qz_fw'], float),\
@@ -33,7 +35,7 @@ def _get_kw_from_config(conf=None, section='naffmap_parameters'):
                 'lag_range':conf.Get(section, 'lag_range', def_kw['lag_range'], int),\
                 'smooth_kernel_specs':conf.Get(section, 'smooth_kernel_specs', def_kw['smooth_kernel_specs'], None),\
                 'norm_range':conf.Get(section, 'norm_range', def_kw['norm_range'], int)}
-        logging.debug('Return updated configuration: ' + str(ret_kw))
+        logger.debug('Return updated configuration: ' + str(ret_kw))
         return ret_kw
     
 class NonAffMaps():
@@ -192,7 +194,7 @@ class NonAffMaps():
         
         sf.CheckCreateFolder(self.outFolder)
         
-        logging.info('NonAffMaps.Compute() started! Result will be saved in folder ' + str(self.outFolder))
+        logger.info('NonAffMaps.Compute() started! Result will be saved in folder ' + str(self.outFolder))
         
         # Search for correlation map MIfiles, skip autocorrelation maps
         
@@ -213,12 +215,12 @@ class NonAffMaps():
         
         if self.trans_bk_matrix is not None:
             tr_matrix = np.reshape(np.asarray(self.trans_bk_matrix), (2,2))
-            logging.debug('Backscattered correlation maps will be transformed using matrix ' + str(tr_matrix) + ' and offset ' + str(self.trans_bk_offset))
+            logger.debug('Backscattered correlation maps will be transformed using matrix ' + str(tr_matrix) + ' and offset ' + str(self.trans_bk_offset))
         
         # For each couple of correlation maps (with equal lagtime)
         for lidx in range(len(self.lagList)):
             
-            logging.info('Now working on lagtime ' + str(lidx) + '/' + str(len(self.lagList)) + ' (d' + str(self.lagList[lidx]) + ')')
+            logger.info('Now working on lagtime ' + str(lidx) + '/' + str(len(self.lagList)) + ' (d' + str(self.lagList[lidx]) + ')')
             
             fw_lidx = fw_mistack.IdxList.index(self.lagList[lidx])
             bk_lidx = bk_mistack.IdxList.index(self.lagList[lidx])
@@ -232,18 +234,18 @@ class NonAffMaps():
                     bk_norm_data = bk_mistack.MIfiles[bk_lidx].Read(zRange=self.norm_range[:2], cropROI=None, closeAfter=False)
                     if len(bk_norm_data.shape)>2:
                         bk_norm_data = np.mean(bk_norm_data, axis=0)
-                    logging.debug('shape before transformation: ' + str(bk_norm_data.shape))
-                    bk_norm_data = sp.ndimage.affine_transform(bk_norm_data, tr_matrix, offset=self.trans_bk_offset,\
+                    logger.debug('shape before transformation: ' + str(bk_norm_data.shape))
+                    bk_norm_data = ndimage.affine_transform(bk_norm_data, tr_matrix, offset=self.trans_bk_offset,\
                                                       output_shape=bk_norm_data.shape, order=1, mode='constant', cval=1.0)
                     norm_cropROI = MI.ValidateROI(self.norm_range[2:], bk_norm_data.shape, replaceNone=True)
-                    logging.debug('shape after transformation: ' + str(bk_norm_data.shape) + ' will be cropped with ROI ' + str(norm_cropROI))
+                    logger.debug('shape after transformation: ' + str(bk_norm_data.shape) + ' will be cropped with ROI ' + str(norm_cropROI))
                     bk_norm_factor = np.mean(bk_norm_data[norm_cropROI[1]:norm_cropROI[1]+norm_cropROI[3],\
                                                           norm_cropROI[0]:norm_cropROI[0]+norm_cropROI[2]])
                     bk_norm_data = None
             else:
                 fw_norm_factor, bk_norm_factor = 1, 1
             
-            logging.info('Normalization factors: ' + str(fw_norm_factor) + ' (front) and ' + str(bk_norm_factor) + ' (back)')
+            logger.info('Normalization factors: ' + str(fw_norm_factor) + ' (front) and ' + str(bk_norm_factor) + ' (back)')
             
             # load, normalize and eventually smooth correlation maps.
             fw_data = np.true_divide(fw_mistack.MIfiles[fw_lidx].Read(zRange=self.t_range, cropROI=self.cropROI, closeAfter=True), fw_norm_factor)
@@ -251,7 +253,7 @@ class NonAffMaps():
             
             if self.smooth_kernel_specs is not None:
                 Kernel3D = self.LoadKernel(self.smooth_kernel_specs)
-                logging.debug('Smoothing with kernel with shape ' + str(Kernel3D.shape))
+                logger.debug('Smoothing with kernel with shape ' + str(Kernel3D.shape))
                 fw_data = signal.convolve(fw_data, Kernel3D, mode='same')
                 bk_data = signal.convolve(bk_data, Kernel3D, mode='same')
                     
@@ -259,7 +261,7 @@ class NonAffMaps():
             if self.trans_bk_matrix is not None:
                 tr_matrix3D = np.asarray([[1,0,0],[0,tr_matrix[0,0],tr_matrix[0,1]],[0,tr_matrix[1,0],tr_matrix[1,1]]])
                 tr_offset3D = np.asarray([0,self.trans_bk_offset[0],self.trans_bk_offset[1]])
-                bk_data = sp.ndimage.affine_transform(bk_data, tr_matrix3D, offset=tr_offset3D,\
+                bk_data = ndimage.affine_transform(bk_data, tr_matrix3D, offset=tr_offset3D,\
                                                       output_shape=fw_data.shape, order=1, mode='constant', cval=1.0)
         
             # sigma2 = ln(forward-scattering corr / backscattering corr) * 6 / (qz_bk^2 - qz_fw^2)
@@ -278,13 +280,13 @@ class NonAffMaps():
                 exp_config.Import(out_meta, section_name='MIfile')
                 metadata_fname = os.path.join(self.outFolder, 'NAffMap_metadata.ini')
                 exp_config.Export(metadata_fname)
-                logging.info('Metadata exported to file ' + str(metadata_fname))
+                logger.info('Metadata exported to file ' + str(metadata_fname))
             
             # export data
             cur_fname = 'NaffMap_d' + str(self.lagList[lidx]).zfill(4) + '.dat'
             MI.MIfile(os.path.join(self.outFolder, cur_fname), metadata_fname).WriteData(sigma2)
             
-            logging.info('Result saved to file ' + str(cur_fname))
+            logger.info('Result saved to file ' + str(cur_fname))
             
             fw_mistack.MIfiles[fw_lidx].Close()
             bk_mistack.MIfiles[bk_lidx].Close()

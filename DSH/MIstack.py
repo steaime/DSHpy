@@ -9,6 +9,8 @@ from DSH import Config as cf
 from DSH import MIfile as MI
 from DSH import SharedFunctions as sf
 
+logger = logging.getLogger(__name__)
+
 def LoadFolder(mi_folder, config_fname, config_section='MIfile', mi_prefix='', mi_ext='.dat', mi_sort='ASC', open_mifiles=True, stack_type='tau'):
     """Searches for MIfiles in a folder and loads them
         
@@ -51,7 +53,7 @@ def _SelectLagIndexes(stack, idx_list=None, excludeIdxs=[]):
         fnames = stack.GetFilename()
         for pos, idx in enumerate(stack.IdxList):
             if idx is None:
-                logging.warning('MIstack: no lag index could be read from the filename of MIfile #{0} ({1}). '
+                logger.warning('MIstack: no lag index could be read from the filename of MIfile #{0} ({1}). '
                                 'This MIfile is ignored'.format(pos, fnames[pos]))
     valid = (set(idx_list) & set(stack.IdxList)) - set(excludeIdxs)
     return sorted(i for i in valid if i is not None)
@@ -163,9 +165,9 @@ def Export(mi_path, metadata_filename, stack=None, data=None, idx_list=None,
         out_mi = MI.MIfile(mi_path, metadata_filename)
         for li, idx in enumerate(idx_sorted):
             out_mi.WriteData(_get_chunk(li, idx), closeAfter=False)
-            logging.debug('MIstack.Export: lag index {0} appended to {1}'.format(idx, mi_path))
+            logger.debug('MIstack.Export: lag index {0} appended to {1}'.format(idx, mi_path))
         out_mi.Close()
-        logging.info('MIstack.Export: {0} MIfiles merged into {1}'.format(n_lag, mi_path))
+        logger.info('MIstack.Export: {0} MIfiles merged into {1}'.format(n_lag, mi_path))
         return mi_path
  
     os.makedirs(mi_path, exist_ok=True)
@@ -175,8 +177,8 @@ def Export(mi_path, metadata_filename, stack=None, data=None, idx_list=None,
         out_fname = os.path.join(mi_path, mi_prefix + str(idx).zfill(width) + mi_ext)
         MI.MIfile(out_fname, metadata_filename).WriteData(_get_chunk(li, idx), closeAfter=True)
         out_fnames.append(out_fname)
-        logging.debug('MIstack.Export: lag index {0} exported to {1}'.format(idx, out_fname))
-    logging.info('MIstack.Export: {0} MIfiles exported to {1}'.format(len(out_fnames), mi_path))
+        logger.debug('MIstack.Export: lag index {0} exported to {1}'.format(idx, out_fname))
+    logger.info('MIstack.Export: {0} MIfiles exported to {1}'.format(len(out_fnames), mi_path))
     return out_fnames
 
 
@@ -265,9 +267,9 @@ class MIstack():
         self.MetaData.RenameSection('MIfile', MetaDataSection)
         
         if 'MIfile' not in self.MetaData.GetSections():
-            logging.warn('No MIfile section found in MIstack metadata (available sections: ' + str(self.MetaData.GetSections()) + ')')
+            logger.warning('No MIfile section found in MIstack metadata (available sections: ' + str(self.MetaData.GetSections()) + ')')
         else:
-            logging.debug('Now loading MIstack.MetaData from Config object. Available sections: ' + str(self.MetaData.GetSections()))
+            logger.debug('Now loading MIstack.MetaData from Config object. Available sections: ' + str(self.MetaData.GetSections()))
 
         self.MIshape = self.MetaData.Get('MIfile', 'shape', [0,0,0], int)
         self.hdrSize = self.MetaData.Get('MIfile', 'hdr_len', 0, int)
@@ -489,7 +491,7 @@ class MIstack():
             mask_avg = []
             for midx in range(len(pxLocs)):
                 mask_avg.append(np.mean(pxLocs[midx]))
-            logging.debug('Average ROIs: ' + str(mask_avg))
+            logger.debug('Average ROIs: ' + str(mask_avg))
         else:
             use_mask=False
         if (type(tList) not in [list, tuple, np.ndarray]):
@@ -620,7 +622,7 @@ class MIstack():
         bin_tau = int(bin_tau)
         assert bin_tau >= 1, 'bin_tau must be a positive integer'
         if bin_tau > 1 and self.StackType != 'tau':
-            logging.warning('MIstack.CoarseGrain: bin_tau only applies to stacks with StackType=="tau". Ignored')
+            logger.warning('MIstack.CoarseGrain: bin_tau only applies to stacks with StackType=="tau". Ignored')
             bin_tau = 1
  
         # ---- lag axis ----------------------------------------------------------
@@ -628,7 +630,7 @@ class MIstack():
         n_lag_in = len(idx_sorted)
         assert n_lag_in > 0, 'No lagtime to be coarse-grained'
         if bin_tau > n_lag_in:
-            logging.warning('MIstack.CoarseGrain: bin_tau={0} is larger than the number of lagtimes ({1}). '
+            logger.warning('MIstack.CoarseGrain: bin_tau={0} is larger than the number of lagtimes ({1}). '
                             'bin_tau set to {1}'.format(bin_tau, n_lag_in))
             bin_tau = n_lag_in
         n_lag = n_lag_in // bin_tau
@@ -641,7 +643,7 @@ class MIstack():
         z0, z1, zs = [int(v) for v in MI.Validate_zRange(zRange, self.ImgsPerMIfile)]
         n_times = len(range(z0, z1, zs))
         if bin_t > n_times:
-            logging.warning('MIstack.CoarseGrain: selected range ({0} images) is shorter than bin_t={1}. '
+            logger.warning('MIstack.CoarseGrain: selected range ({0} images) is shorter than bin_t={1}. '
                             'bin_t set to {0}'.format(n_times, bin_t))
             bin_t = n_times
         n_T = n_times // bin_t
@@ -651,17 +653,17 @@ class MIstack():
         roi = MI.ValidateROI(None if cropROI is None else list(cropROI), self.ImageShape(), replaceNone=True)
         x0, y0, w, h = [int(v) for v in roi]
         if bin_x > w:
-            logging.warning('MIstack.CoarseGrain: ROI width ({0} px) is smaller than bin_x={1}. '
+            logger.warning('MIstack.CoarseGrain: ROI width ({0} px) is smaller than bin_x={1}. '
                             'bin_x set to {0}'.format(w, bin_x))
             bin_x = w
         if bin_y > h:
-            logging.warning('MIstack.CoarseGrain: ROI height ({0} px) is smaller than bin_y={1}. '
+            logger.warning('MIstack.CoarseGrain: ROI height ({0} px) is smaller than bin_y={1}. '
                             'bin_y set to {0}'.format(h, bin_y))
             bin_y = h
         ny, nx = h // bin_y, w // bin_x
  
         if bin_x != bin_y:
-            logging.warning('MIstack.CoarseGrain: bin_x != bin_y. Metadata px_size refers to the x direction')
+            logger.warning('MIstack.CoarseGrain: bin_x != bin_y. Metadata px_size refers to the x direction')
         cg_metadata = {'bin_x': bin_x, 'bin_y': bin_y, 'bin_t': bin_t, 'bin_tau': bin_tau,
                        'zRange': zr, 'ROI': [x0, y0, w, h],
                        'idx_used': idx_used, 'idx_out': idx_out,
@@ -692,7 +694,7 @@ class MIstack():
                                                   zRange=list(zr), cropROI=[x0, y0, w, h], px_format=px_format,
                                                   max_ram_gb=max_ram_gb, n_threads=n_threads,
                                                   log_every_nbins=log_every_nbins, metadata_filename=work_meta))
-                logging.debug('MIstack.CoarseGrain: lag index {0} coarse-grained'.format(idx))
+                logger.debug('MIstack.CoarseGrain: lag index {0} coarse-grained'.format(idx))
  
             # ---- stack-level metadata (shared by all output files) ------------------------
             cg_config = cf.Config()
@@ -728,7 +730,7 @@ class MIstack():
                         fname = os.path.join(out_path, out_prefix + str(idx_out[g]).zfill(width_out) + out_ext)
                         MI.MIfile(fname, meta_fname).WriteData(avg, closeAfter=True)
                         out_fnames.append(fname)
-                    logging.debug('MIstack.CoarseGrain: lagtime group {0}/{1} done'.format(g + 1, n_lag))
+                    logger.debug('MIstack.CoarseGrain: lagtime group {0}/{1} done'.format(g + 1, n_lag))
                 for cur_mi in mi_list:
                     cur_mi.Close()
                 if merge:

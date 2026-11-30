@@ -1,4 +1,3 @@
-import sys
 import os
 import bisect
 import numpy as np
@@ -8,22 +7,14 @@ from scipy import ndimage as nd
 import datetime
 import logging
 import time
-import importlib.util
 from multiprocessing import Process
-
-if importlib.util.find_spec('emcee'):
-    import emcee
-else:
-    logging.warning('emcee package not found. MC sampling and refining functions will not be available')
-if importlib.util.find_spec('pandas'):
-    import pandas as pd
-else:
-    logging.warning('pandas package not found. Some refining functions will not be available')
 
 from DSH import Config as cf
 from DSH import MIfile as MI
 from DSH import CorrMaps as CM
 from DSH import SharedFunctions as sf
+
+logger = logging.getLogger(__name__)
 
 def log_prior_corr(param_guess, prior_avg_params, prior_std_params, reg_param):
     """
@@ -386,8 +377,8 @@ class VelMaps():
         px_per_proc = tot_num_px // numProcesses
         
         start_time = time.time()
-        logging.info('Multiprocess VelMap computation started : ' + str(datetime.datetime.now()))
-        logging.debug('Processing of ' + str(tot_num_px) + ' pixels will be split into ' + str(numProcesses) + ' processes')
+        logger.info('Multiprocess VelMap computation started : ' + str(datetime.datetime.now()))
+        logger.debug('Processing of ' + str(tot_num_px) + ' pixels will be split into ' + str(numProcesses) + ' processes')
         strLog = '\nPID\tpx_start\trow\tcol\tpx_num\tmifile\tconfigfile'
         
         all_startLoc = []
@@ -448,25 +439,25 @@ class VelMaps():
             all_miout.append(cur_miout)
 
         strLog += '\nAll processes configured, MIfiles opened for output. Now starting multiprocess computation'
-        logging.debug(strLog)
+        logger.debug(strLog)
         
         num_epoch = 0
         proc_list = []
         while (np.max(all_remainingPx) > 0):
             num_epoch += 1
-            logging.debug('Loop ' + str(num_epoch) + ': processing ' + str(px_per_chunk) + ' pixels per process...')
+            logger.debug('Loop ' + str(num_epoch) + ': processing ' + str(px_per_chunk) + ' pixels per process...')
             for pid in range(numProcesses):
                 cur_read = min(px_per_chunk, all_remainingPx[pid])
                 if cur_read > 0:
                     if num_epoch>1:
                         if (proc_list[pid].is_alive()):
-                            logging.debug('Joining process ' + str(pid) + '...')
+                            logger.debug('Joining process ' + str(pid) + '...')
                             proc_list[pid].join()
-                            logging.debug('...process ' + str(pid) + ' ended!')
+                            logger.debug('...process ' + str(pid) + ' ended!')
                         else:
-                            logging.debug('Process ' + str(pid) + ' has already ended. Restarting right away.')
+                            logger.debug('Process ' + str(pid) + ' has already ended. Restarting right away.')
                     all_remainingPx[pid] -= cur_read
-                    logging.debug('P' + str(pid).zfill(2) + ': processing ' + str(cur_read) + ' px starting from ' +\
+                    logger.debug('P' + str(pid).zfill(2) + ': processing ' + str(cur_read) + ' px starting from ' +\
                                str(np.unravel_index(all_startLoc[pid], self.ImageShape())) + ' (' + str(all_remainingPx[pid]) + ' left)' +\
                                ' -- {0:.1f} minutes elapsed'.format((time.time()-start_time) *1.0/60))
                     corr_data, tvalues, lagList, lagFlip = self.corr_maps.GetCorrTimetrace(np.unravel_index(all_startLoc[pid], self.ImageShape()),\
@@ -484,19 +475,19 @@ class VelMaps():
                     else:
                         proc_list.append(cur_p)
                 else:
-                    logging.info('\nProcess ' + str(pid).zfill(2) + ':  no leftover pixels.')
+                    logger.info('\nProcess ' + str(pid).zfill(2) + ':  no leftover pixels.')
         
         for pid in range(numProcesses):
             proc_list[pid].join()
             all_miout[pid].Close()
             
         if assemble_after:
-            logging.debug('\nFinal step: assembling multiprocess output')
+            logger.debug('\nFinal step: assembling multiprocess output')
             res = self.AssembleMultiproc()
         else:
             res = None
         
-        logging.info('\nVelocity maps completed : ' + str(datetime.datetime.now()))
+        logger.info('\nVelocity maps completed : ' + str(datetime.datetime.now()))
         
         return res
 
@@ -508,7 +499,7 @@ class VelMaps():
         out_folder : folder where to search for partial velocity maps to assemble and where to save final output
                      if None, self.outFolder will be used
         """
-        logging.info('VelMaps.AssembleMultiproc() procedure started, saving to ' + str(outFileName))
+        logger.info('VelMaps.AssembleMultiproc() procedure started, saving to ' + str(outFileName))
         self._load_metadata_from_corr()
         if (out_folder is None):
             out_folder = self.outFolder
@@ -521,7 +512,7 @@ class VelMaps():
                 raise IOError('vMap metadata file ' + str(partial_vmap_config_fname) + ' not found.')
             vmap_config = cf.Config(partial_vmap_config_fname)
             vmap_mi_files.append(MI.MIfile(partial_vmap_fnames[fidx], vmap_config.ToDict(section='velmap_metadata')))
-            logging.debug('partial MIfile ' + str(partial_vmap_fnames[fidx]) + ' loaded, with metadata from config file ' + str(partial_vmap_config_fname))
+            logger.debug('partial MIfile ' + str(partial_vmap_fnames[fidx]) + ' loaded, with metadata from config file ' + str(partial_vmap_config_fname))
         combined_corrmap = MI.MergeMIfiles(outFileName, vmap_mi_files, os.path.join(out_folder, '_vMap_metadata.ini'), MergeAxis=0,\
                                            MoveAxes=[(-1, 0)], FinalShape=self.MapShape)
         return combined_corrmap
@@ -552,7 +543,7 @@ class VelMaps():
         """
         
         start_time = time.time()
-        logging.info(file_suffix + ' -- Start VelMaps.Compute()...')
+        logger.info(file_suffix + ' -- Start VelMaps.Compute()...')
         if not silent:
             print(file_suffix + ' -- Start computing velocity maps...')
         
@@ -621,18 +612,18 @@ class VelMaps():
             MIfile_out = MI.MIfile(os.path.join(self.outFolder, mifile_name), mapMedatada)
             closeAfter = True
             appendMode = False
-            logging.debug('No output MIfile passed to VelMaps.Compute(): new MIfile ' + str(mifile_name) + ' created, will be closed after exporting data.')
+            logger.debug('No output MIfile passed to VelMaps.Compute(): new MIfile ' + str(mifile_name) + ' created, will be closed after exporting data.')
         else:
             closeAfter = False
             appendMode = True
-            logging.debug('Output MIfile passed to VelMaps.Compute(), with filename ' + str(MIfile_out.FileName) +\
+            logger.debug('Output MIfile passed to VelMaps.Compute(), with filename ' + str(MIfile_out.FileName) +\
                           ' Data will be appended and file handle will not be closed afterwards')
             
         MIfile_out.WriteData(vmap, closeAfter=closeAfter, appendMode=appendMode)
-        logging.debug('Velocity maps of shape ' + str(vmap.shape) + ' written to MIfile ' + str(MIfile_out.FileName) +\
+        logger.debug('Velocity maps of shape ' + str(vmap.shape) + ' written to MIfile ' + str(MIfile_out.FileName) +\
                       ' MIfile.IsOpenWriting()==' + str(MIfile_out.IsOpenWriting()))
         
-        logging.info(file_suffix + ' -- VelMaps.Compute() completed in {0:.1f} seconds!'.format(time.time()-start_time))
+        logger.info(file_suffix + ' -- VelMaps.Compute() completed in {0:.1f} seconds!'.format(time.time()-start_time))
         if not silent:
             print(file_suffix + ' -- Procedure completed in {0:.1f} seconds!'.format(time.time()-start_time))
             
@@ -754,7 +745,7 @@ class VelMaps():
                             slope = (np.nanmean(cur_dr)-intercept)*1.0/cur_dt[0]
                             std_err = np.nan
                         else:
-                            #logging.debug('Divide by zero encountered in ProcessMultiPixel() with parameters: pxLoc=' + str(pxLoc) +\
+                            #logger.debug('Divide by zero encountered in ProcessMultiPixel() with parameters: pxLoc=' + str(pxLoc) +\
                             #                '; pidx=' + str(pidx) + '; tidx=' + str(tidx))
                             intercept, slope, std_err = np.nan, np.nan, np.nan
                     else:
@@ -842,9 +833,7 @@ class VelMaps():
         sampler chain: 3D array with shape ()
         """
         
-        if not ('emcee' in sys.modules):
-            logging.warning('VelMaps.MCsamplePixel() function is not available if emcee package is not installed')
-            return None
+        emcee = sf.ImportOptional('emcee', 'emcee', 'mcmc', 'VelMaps.MCsamplePixel()')
         
         if (dt <= 0):
             dt = self.corr_maps.imgRange[2]/self.GetFPS()
@@ -891,7 +880,7 @@ class VelMaps():
                 if (self.mapMetaData.HasOption('MIfile', 'fps')):
                     self.mapMetaData.Set('MIfile', 'fps', str(self.GetFPS() * 1.0/self.tRange[2]))
             else:
-                print('WARNING: no correlation maps found in folder ' + str(self.corr_maps.outFolder))
+                logger.warning('No correlation maps found in folder ' + str(self.corr_maps.outFolder))
                 
             self._loaded_metadata = True
         sf.LockRelease(lock)
@@ -983,13 +972,13 @@ class VelMaps():
             if raise_exception:
                 raise IOError('Configuration file ' + str(config_fname) + ' not found')
             else:
-                print('WARNING: Configuration file ' + str(config_fname) + ' not found')
+                logger.warning('Configuration file ' + str(config_fname) + ' not found')
                 return None
         if not os.path.isfile(MI_fname):
             if raise_exception:
                 raise IOError('MI file ' + str(MI_fname) + ' not found')
             else:
-                print('WARNING: MI file ' + str(MI_fname) + ' not found')
+                logger.warning('MI file ' + str(MI_fname) + ' not found')
                 return None
         return MI.MIfile(MI_fname, config_fname)   
     
@@ -1036,9 +1025,8 @@ class VelMaps():
         file_suffix : suffix of the filename of the refined velocity map to be saved
         """
         
-        if not ('emcee' in sys.modules and 'pandas' in sys.modules):
-            logging.warning('VelMaps.RefineMC() function is not available if either emcee or pandas package is not installed')
-            return None
+        emcee = sf.ImportOptional('emcee', 'emcee', 'mcmc', 'VelMaps.RefineMC()')
+        pd = sf.ImportOptional('pandas', 'pandas', 'mcmc', 'VelMaps.RefineMC()')
             
         cropROI = MI.ValidateROI(cropROI, self.ImageShape(), replaceNone=True)
         tRange = MI.Validate_zRange(tRange, self.ImageNumber(), replaceNone=True)

@@ -10,6 +10,8 @@ from DSH import MIfile as MI
 from DSH import ROIproc as RP
 from DSH import SharedFunctions as sf
 
+logger = logging.getLogger(__name__)
+
 def r_to_theta(r, feff, px_size=1, n=1, aberr=0):
     # Eq. 6 in Tamborini, Cipelletti https://hal.science/hal-00725045/document
     # aberr = 1/b
@@ -154,11 +156,11 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc', deb
             mask_raw = MI.ReadBinary(roi_maskfile, ROI_proc.MIinput.ImageShape(), 'B')
         SALSres = SALS(ROI_proc.MIinput, ctr_pos, [r_slices, a_slices], mask_raw, ROI_proc.imgTimes, ROI_proc.expTimes, BkgCorr=None)
     else:
-        logging.warn('SALS.LoadFromConfig ERROR: no SALS section in configuration parameters. ROIproc object returned')
+        logger.warning('SALS.LoadFromConfig ERROR: no SALS section in configuration parameters. ROIproc object returned')
         exp_config = None
         SALSres = ROI_proc
     if debugMode:
-        logging.info('SALS.LoadFromConfig running in debug mode')
+        logger.info('SALS.LoadFromConfig running in debug mode')
         SALSres.DebugMode = debugMode
         
     if runAnalysis:
@@ -267,7 +269,7 @@ class SALS(RP.ROIproc):
     def r_to_theta(self, r):
         feff = self.Get_qCalcParam('feff')
         if feff is None:
-            logging.error('feff key not found in qCalcParams')
+            logger.error('feff key not found in qCalcParams')
             return None
         else:
             return r_to_theta(r, feff=feff, **sf.filter_kwdict_keylist(self.qCalcParams, ['px_size', 'n', 'aberr']))
@@ -275,7 +277,7 @@ class SALS(RP.ROIproc):
     def r_to_q(self, r):
         feff = self.Get_qCalcParam('feff')
         if feff is None:
-            logging.error('feff key not found in qCalcParams')
+            logger.error('feff key not found in qCalcParams')
             return None
         else:
             return r_to_q(r, feff=feff, **sf.filter_kwdict_keylist(self.qCalcParams, ['wavelength', 'px_size', 'n', 'aberr']))

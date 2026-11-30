@@ -6,6 +6,8 @@ import numpy as np
 
 from DSH import SharedFunctions as sf
 
+logger = logging.getLogger(__name__)
+
 
 def _to_builtin(value):
     """Recursively replaces NumPy scalars and arrays inside lists, tuples and dicts with built-in types
@@ -86,21 +88,21 @@ def LoadConfig(ConfigData, SectionName=None, DefaultFiles=[]):
     outConfig : Config object containing desired configuration data
     """
     if (type(ConfigData) in [dict, collections.OrderedDict]):
-        logging.debug('Appending input dictionary to section ' + str(SectionName))
+        logger.debug('Appending input dictionary to section ' + str(SectionName))
         outConfig = Config(None, defaultConfigFiles=DefaultFiles)
         outConfig.Import(ConfigData, section_name=SectionName)
     elif (type(ConfigData) in [str]):
         outConfig = Config(ConfigData, defaultConfigFiles=DefaultFiles, LoadSectionOnly=SectionName)
-        logging.debug('Loading config file ' + str(ConfigData) + ' (' + str(outConfig.CountSections()) + 
+        logger.debug('Loading config file ' + str(ConfigData) + ' (' + str(outConfig.CountSections()) + 
                       ' sections, ' + str(outConfig.CountKeys()) + ' keys)')
     else:
         outConfig = Config(None, defaultConfigFiles=DefaultFiles)
 
         if (ConfigData is None):
-            logging.warn('Config.LoadConfig() warning: input configuration data is None. Only default configuration parameters are loaded')
+            logger.warning('Config.LoadConfig() warning: input configuration data is None. Only default configuration parameters are loaded')
         else:
             # assume it is a Config object
-            logging.debug('Config.LoadConfig() assuming that input is of Config type ({0} sections)'.format(ConfigData.CountSections()))
+            logger.debug('Config.LoadConfig() assuming that input is of Config type ({0} sections)'.format(ConfigData.CountSections()))
             outConfig.Import(ConfigData.ToDict(), section_name=SectionName)
     
     return outConfig
@@ -178,7 +180,7 @@ class Config():
                     for subkey in dict_config[key].keys():
                         self.config.set(key, subkey, _to_ini_str(dict_config[key][subkey]))
                 else:
-                    logging.debug('Config.Import() skipping section {0} as it has no keys (value: {1})'.format(key, dict_config[key]))
+                    logger.debug('Config.Import() skipping section {0} as it has no keys (value: {1})'.format(key, dict_config[key]))
         else:
             if (not self.config.has_section(section_name)):
                 self.config.add_section(section_name)
@@ -252,7 +254,7 @@ class Config():
             if (self.config.has_section(section)):
                 return dict(self.config._sections[section])
             else:
-                logging.warn('Config.ToDict() warning: section "' + str(section) + 
+                logger.warning('Config.ToDict() warning: section "' + str(section) + 
                             '" not found in current configuration. Available sections are: ' + str(self.GetSections()))
                 return {}
     
@@ -284,7 +286,7 @@ class Config():
                 if other.HasSection(sect_name):
                     self.Import(other.ToDict(section=sect_name), section_name=sect_name)
                 else:
-                    logging.warning('Config.Update(): section "' + str(sect_name) +
+                    logger.warning('Config.Update(): section "' + str(sect_name) +
                                     '" not found in input Config. Available sections: ' + str(other.GetSections()))
         else:
             self.Import(other, section_name=section)
@@ -307,13 +309,13 @@ class Config():
             if (self.config.has_section(SectionFrom)):
 
                 if (SectionFrom == SectionTo):
-                    logging.debug('Config.RenameSection(): starting and destination sections coincide ("' + str(SectionFrom) + '"). No renaming')
+                    logger.debug('Config.RenameSection(): starting and destination sections coincide ("' + str(SectionFrom) + '"). No renaming')
                 else:
                     items = self.config.items(SectionFrom)
                     if (self.config.has_section(SectionTo)):
-                        logging.warn('Config.RenameSection() warning: destination section "' + str(SectionTo) + 
+                        logger.warning('Config.RenameSection() warning: destination section "' + str(SectionTo) + 
                                 '" already present in current configuration. No new section will be created, items will overwrite already existing ones')
-                        logging.debug('Config.RenameSection() debug: available sections: ' + str(self.GetSections()))
+                        logger.debug('Config.RenameSection() debug: available sections: ' + str(self.GetSections()))
                         warn_duplicate = True
                     else:
                         self.config.add_section(SectionTo)
@@ -321,11 +323,11 @@ class Config():
                     for item in items:
                         if warn_duplicate:
                             if (self.HasOption(SectionTo, item[0])):
-                                logging.warn('Config.RenameSection() warning: overwriting item "' + str(item[0]) + '" in destination section "' + str(SectionTo) + 
+                                logger.warning('Config.RenameSection() warning: overwriting item "' + str(item[0]) + '" in destination section "' + str(SectionTo) + 
                                             '" from ' + str(self.Get(SectionTo, item[0])) + ' to ' + str(item[1]))
                         self.config.set(SectionTo, item[0], item[1])
                     self.config.remove_section(SectionFrom)
 
             else:
-                logging.warn('Config.RenameSection() warning: section "' + str(SectionFrom) + 
+                logger.warning('Config.RenameSection() warning: section "' + str(SectionFrom) + 
                             '" not found in current configuration. Available sections are: ' + str(self.GetSections()))
