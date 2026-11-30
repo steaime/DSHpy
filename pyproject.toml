@@ -1,0 +1,60 @@
+[build-system]
+# >=77 for the SPDX license expression in project.license (needs Python >= 3.9)
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "DSH"
+dynamic = ["version"]
+description = "Analyze speckle fields, compute correlations, derive motion maps (Dynamic Speckle Holography)"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{name = "Stefano Aime", email = "stefano.aime@espci.fr"}]
+keywords = ["speckle", "dynamic speckle holography", "light scattering", "DLS", "SALS", "image correlation"]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Topic :: Scientific/Engineering :: Image Processing",
+]
+# Python >= 3.9: needed to build with setuptools >= 77.
+# numpy, scipy, matplotlib: lowest versions the test suite has been run against (on Python 3.7/3.8)
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.18",
+    "scipy>=1.4",
+    "matplotlib>=3.1",
+]
+
+[project.optional-dependencies]
+# VelMaps.MCsamplePixel(), VelMaps.RefineMC()
+mcmc = ["emcee", "pandas"]
+# PostProcFunctions: astropy convolution, DownsampleImage()
+postproc = ["astropy", "scikit-image"]
+# DLSfuncs: CONTIN-like inversion
+dls = ["cvxpy"]
+all = ["emcee", "pandas", "astropy", "scikit-image", "cvxpy"]
+test = ["pytest"]
+
+[project.scripts]
+dsh-corrmaps = "DSH.serial_corrmap_calc:main"
+dsh-sals = "DSH.serial_SALSanalysis:main"
+
+[project.urls]
+Homepage = "https://github.com/steaime/DSHpy"
+Source = "https://github.com/steaime/DSHpy"
+Issues = "https://github.com/steaime/DSHpy/issues"
+
+[tool.setuptools]
+packages = ["DSH"]
+# The wheel only gets the data files listed in package-data below. MANIFEST.in only
+# drives the sdist, which also ships the test suite and its sample data (DSH/test)
+include-package-data = false
+
+[tool.setuptools.package-data]
+DSH = ["config/*.ini"]
+
+[tool.setuptools.dynamic]
+version = {attr = "DSH.__version__"}

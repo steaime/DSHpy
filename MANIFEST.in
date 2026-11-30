@@ -1,3 +1,8 @@
 include README.md
 include LICENSE
 include DSH/config/*.ini
+# Test suite and its sample data (sdist only: the wheel only gets the package-data of pyproject.toml)
+include pytest.ini
+include tests/conftest.py tests/README.md
+recursive-include tests *.py
+recursive-include DSH/test *.dat *.ini

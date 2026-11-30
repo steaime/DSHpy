@@ -1,0 +1,74 @@
+"""Tests for the command-line entry points (dsh-corrmaps, dsh-sals)."""
+import importlib
+import logging
+import sys
+
+import pytest
+
+from DSH import serial_SALSanalysis, serial_corrmap_calc
+
+# dsh-corrmaps flags that skip all the steps of the 'input_N' sections
+SKIP_INPUT_STEPS = ['-skip_cmap', '-skip_vmap', '-skip_vmap_assemble', '-skip_displ', '-skip_grad']
+
+
+def test_cli_modules_expose_main():
+    assert callable(serial_corrmap_calc.main)
+    assert callable(serial_SALSanalysis.main)
+
+
+def test_sals_cli_import_has_no_side_effects(tmp_path, monkeypatch):
+    """Regression: importing serial_SALSanalysis used to run the script, create a log
+    file in the current folder and attach a handler to the root logger."""
+    monkeypatch.chdir(tmp_path)
+    n_handlers = len(logging.getLogger().handlers)
+    importlib.reload(serial_SALSanalysis)
+    assert list(tmp_path.iterdir()) == []
+    assert len(logging.getLogger().handlers) == n_handlers
+
+
+def test_sals_cli_without_config_returns_error(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['dsh-sals'])
+    root = logging.getLogger()
+    n_handlers, level = len(root.handlers), root.level
+    assert serial_SALSanalysis.main() == 1
+    assert (tmp_path / 'serial_SALS.log').is_file()
+    assert len(root.handlers) == n_handlers
+    assert root.level == level
+
+
+def test_corrmaps_cli_nonaff_only_logs_to_its_folder(tmp_path, monkeypatch):
+    """Regression: the non-affine step wrote its log to `out_folder`, which is only set by the
+    'input_N' sections: with those steps skipped, main() crashed with UnboundLocalError."""
+    cfg = tmp_path / 'cfg.ini'
+    cfg.write_text('[global]\nroot = ' + str(tmp_path) + '\n\n'
+                   '[nonaff_0]\nout_folder = naff\ncmaps_fw_folder = fw\ncmaps_bk_folder = bk\n')
+    monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-silent'] + SKIP_INPUT_STEPS)
+    root = logging.getLogger()
+    n_handlers, level = len(root.handlers), root.level
+    with pytest.raises(OSError, match='not found'):  # there are no correlation maps to load
+        serial_corrmap_calc.main()
+    assert 'NonAffMaps' in (tmp_path / 'naff' / 'DSH.log').read_text()
+    assert len(root.handlers) == n_handlers
+    assert root.level == level
+
+
+def test_corrmaps_cli_one_log_per_folder(tmp_path):
+    """Regression: logging.basicConfig() does nothing once the root logger has a handler,
+    so the log of every analysis went to the first output folder."""
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    try:
+        serial_corrmap_calc._set_log_file(str(tmp_path / 'a'))
+        logging.info('first analysis')
+        serial_corrmap_calc._set_log_file(str(tmp_path / 'b'), '_x')
+        logging.info('second analysis')
+    finally:
+        serial_corrmap_calc._remove_log_handlers(root)
+        for h in handlers:
+            root.addHandler(h)
+        root.setLevel(level)
+    log_a = (tmp_path / 'a' / 'DSH.log').read_text()
+    log_b = (tmp_path / 'b' / 'DSH_x.log').read_text()
+    assert 'first analysis' in log_a and 'second analysis' not in log_a
+    assert 'second analysis' in log_b and 'first analysis' not in log_b

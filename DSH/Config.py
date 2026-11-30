@@ -5,7 +5,42 @@ import logging
 import numpy as np
 
 from DSH import SharedFunctions as sf
-    
+
+
+def _to_builtin(value):
+    """Recursively replaces NumPy scalars and arrays inside lists, tuples and dicts with built-in types
+    """
+    if isinstance(value, np.floating):
+        # float(str()) keeps the short form of the original precision: float32(0.1) -> 0.1
+        return float(str(value))
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        if value.ndim == 0:
+            return _to_builtin(value[()])
+        return [_to_builtin(v) for v in value]
+    if isinstance(value, list):
+        return [_to_builtin(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_to_builtin(v) for v in value)
+    if isinstance(value, dict):
+        return {_to_builtin(k): _to_builtin(v) for k, v in value.items()}
+    return value
+
+
+def _to_ini_str(value):
+    """String representation of a value, to be stored in a configuration file
+
+    str() of a container uses repr() of its items, and since NumPy 2.0 the repr of
+    a NumPy scalar is e.g. 'np.int64(5)' instead of '5', which SharedFunctions.StrParse()
+    cannot read back. NumPy items in containers are therefore converted to built-in types.
+    Values that are not containers are written with str(), as before.
+    """
+    if isinstance(value, (list, tuple, dict)):
+        return str(_to_builtin(value))
+    return str(value)
+
+
 def Duplicate(other_config):
     """ Creates a duplicate of a Config object
     """
@@ -141,14 +176,14 @@ class Config():
                     if (not self.config.has_section(key)):
                         self.config.add_section(key)
                     for subkey in dict_config[key].keys():
-                        self.config.set(key, subkey, str(dict_config[key][subkey]))
+                        self.config.set(key, subkey, _to_ini_str(dict_config[key][subkey]))
                 else:
                     logging.debug('Config.Import() skipping section {0} as it has no keys (value: {1})'.format(key, dict_config[key]))
         else:
             if (not self.config.has_section(section_name)):
                 self.config.add_section(section_name)
             for key in dict_config.keys():
-                self.config.set(section_name, key, str(dict_config[key]))
+                self.config.set(section_name, key, _to_ini_str(dict_config[key]))
     
     def Export(self, configFile):
         """Export all entries in configuration file
@@ -196,7 +231,7 @@ class Config():
     def Set(self, sect, key, value):
         """Add new key to section or set existing key value
         """
-        self.config.set(sect, key, str(value))
+        self.config.set(sect, key, _to_ini_str(value))
         
     def ToDict(self, section=None):
         """Export to dictionary
@@ -265,7 +300,7 @@ class Config():
                                  '" already exists. Use Update() to modify it, or overwrite=True to replace it')
         self.config.add_section(section_name)
         for key in section_dict.keys():
-            self.config.set(section_name, key, str(section_dict[key]))
+            self.config.set(section_name, key, _to_ini_str(section_dict[key]))
 
     def RenameSection(self, SectionTo, SectionFrom=None):
         if SectionFrom is not None:

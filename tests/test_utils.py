@@ -81,6 +81,28 @@ def test_config_import_export_roundtrip(tmp_path):
     assert conf2.Get('meta', 'missing', 'dflt') == 'dflt'
 
 
+def test_config_numpy_values_roundtrip(tmp_path):
+    """Regression: with NumPy >= 2, str() of a list of NumPy scalars gives '[np.int64(5), ...]',
+    which could not be read back from the ini file (e.g. the shape written by MergeMIfiles)."""
+    meta = {'shape': [np.int64(5), np.uint64(64), 80],
+            'roi': (np.int32(1), 2, np.int16(3), 4),
+            'pos': [np.float32(0.1), np.float64(2.5)],
+            'rows': [np.arange(3), np.array([1.5, 2.5])],
+            'opts': {'n': np.int64(1), 'flag': np.bool_(True)},
+            'fps': np.float32(10.0)}
+    fname = str(tmp_path / 'np.ini')
+    cf.ExportDict(meta, fname, section_name='meta')
+    conf = cf.Config(fname)
+    assert conf.Get('meta', 'shape', None, int) == [5, 64, 80]
+    assert conf.Get('meta', 'roi', None, int) == (1, 2, 3, 4)
+    assert conf.Get('meta', 'pos', None, float) == [0.1, 2.5]
+    assert conf.Get('meta', 'rows') == [[0, 1, 2], [1.5, 2.5]]
+    assert conf.Get('meta', 'opts') == {'n': 1, 'flag': True}
+    assert conf.Get('meta', 'fps', None, float) == 10.0
+    conf.Set('meta', 'lags', [np.int64(1), np.int64(2)])
+    assert conf.Get('meta', 'lags', None, int) == [1, 2]
+
+
 def test_config_reads_repo_corrmap_config(repo_test_data):
     import os
     conf = cf.Config(os.path.join(repo_test_data, 'CorrMapsConfig.ini'))

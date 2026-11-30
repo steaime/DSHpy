@@ -4,8 +4,53 @@ import logging
 from DSH import Config, MIfile, CorrMaps, VelMaps, NonAffMaps, SharedFunctions
 
 
-if __name__ == '__main__':
-    
+def _remove_log_handlers(root):
+    """Removes all handlers of the root logger, closing the log files opened by _set_log_file()"""
+    for h in root.handlers[:]:
+        root.removeHandler(h)
+        if getattr(h, '_dsh_cli_log', False):
+            h.close()
+
+
+def _set_log_file(folder, suffix=''):
+    """Sends the log to DSH<suffix>.log in `folder`, in place of the handlers set before
+
+    Same as logging.basicConfig(filename=..., force=True), which needs Python >= 3.8.
+    Without force, basicConfig() does nothing once the root logger has a handler:
+    the log of every folder analyzed went to the first one, or to no file at all
+    if a module had already logged something.
+    """
+    root = logging.getLogger()
+    _remove_log_handlers(root)
+    SharedFunctions.CheckCreateFolder(folder)
+    handler = logging.FileHandler(os.path.join(folder, 'DSH' + str(suffix) + '.log'))
+    handler.setFormatter(logging.Formatter('%(asctime)s | %(levelname)s:%(message)s'))
+    handler._dsh_cli_log = True
+    root.addHandler(handler)
+    root.setLevel(logging.DEBUG)
+
+
+def main():
+    """Command-line entry point (installed as `dsh-corrmaps`).
+
+    Usage: dsh-corrmaps [config1.ini config2.ini ...] [-silent] [-skip_cmap] [-skip_vmap]
+                        [-skip_vmap_assemble] [-skip_displ] [-skip_grad] [-skip_naff] [--log_suffix SUFFIX]
+    Without configuration files, the default DSH/config/serial_corrmap_config.ini is used.
+    The log of each analysis is written to DSH[SUFFIX].log in its output folder.
+    When done, the root logger is restored as it was before the call.
+    """
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    try:
+        _run()
+    finally:
+        _remove_log_handlers(root)
+        for h in handlers:
+            root.addHandler(h)
+        root.setLevel(level)
+
+
+def _run():
     inp_fnames = []
     cmd_list = []
     g_params = {'log_suffix':''}
@@ -60,9 +105,7 @@ if __name__ == '__main__':
                     img_range = conf.Get(cur_sec, 'img_range', None, int)
                     crop_roi = conf.Get(cur_sec, 'crop_roi', None, int)
                     
-                    SharedFunctions.CheckCreateFolder(out_folder)
-                    logging.basicConfig(filename=os.path.join(out_folder, 'DSH' + str(g_params['log_suffix']) + '.log'),\
-                                        level=logging.DEBUG, format='%(asctime)s | %(levelname)s:%(message)s')
+                    _set_log_file(out_folder, g_params['log_suffix'])
                     logging.info('Now starting analysis in folder ' + str(out_folder))
                     
                     # Initialize image and correlation files
@@ -135,8 +178,7 @@ if __name__ == '__main__':
                     if ('-silent' not in cmd_list):
                         print(' - ' + str(cur_sec) + ': working in folder ' + str(cur_outFolder) + '...')
             
-                    logging.basicConfig(filename=os.path.join(out_folder, 'DSH' + str(g_params['log_suffix']) + '.log'),\
-                                        level=logging.DEBUG, format='%(asctime)s | %(levelname)s:%(message)s')
+                    _set_log_file(cur_outFolder, g_params['log_suffix'])
                     logging.info('Correlation maps from folders ' + str(fw_corr_folder) + ' and ' + str(bk_corr_folder) +\
                                  ' processed to compute NonAffMaps to be saved in folder ' + str(cur_outFolder))
                     
@@ -154,3 +196,7 @@ if __name__ == '__main__':
                     
                     logging.info('All NonAffMaps saved to folder ' + str(cur_outFolder))
                     naff_maps = None
+
+
+if __name__ == '__main__':
+    main()

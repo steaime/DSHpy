@@ -6,7 +6,8 @@ experimental dataset (a couple of tests also read the small samples in `DSH/test
 
 ## Running
 
-From the repository root, in an environment with numpy, scipy and pytest:
+From the repository root, after installing the package with its test dependencies
+(`python -m pip install -e ".[test]"`):
 
 ```powershell
 python -m pytest
@@ -31,7 +32,8 @@ If the `DSH` conda env has no pytest: `conda install -n DSH pytest`.
 | `test_kernel_corrmaps.py` | `Kernel`, `CorrMaps` | kernel normalization/symmetry; convolution edge normalization; correlation maps on synthetic speckle: identical frames give 1, independent speckles give ~0, intensity rescaling is irrelevant, contrast d0 ~ 1; reload from `CorrMapsConfig.ini` |
 | `test_models.py` | `VelMaps`, `SALS`, `PostProcFunctions` | g2-1 models for parabolic/affine profiles (limits, q-scaling); LUT inversion round-trip; multilag displacements; r -> q conversion (small-angle limit, Snell); stretched-exponential fits recover known relaxation times, exponents and baselines |
 | `test_roiproc.py` | `ROIproc` | mask generation; ROI averages; drift detection recovers a known speckle translation; sub-pixel peak finder |
-| `test_utils.py` | `SharedFunctions`, `Config` | string parsing, range validation, angle wrapping, file search, ini import/export |
+| `test_utils.py` | `SharedFunctions`, `Config` | string parsing, range validation, angle wrapping, file search, ini import/export (also of NumPy scalars and arrays nested in lists, tuples and dicts) |
+| `test_cli.py` | `serial_corrmap_calc`, `serial_SALSanalysis` | `main()` entry points exist; importing the SALS script has no side effects; missing config returns exit code 1 and leaves the root logger as it was |
 
 `conftest.py` holds the shared fixtures: `make_speckle()` (fully developed speckle via a
 low-pass filtered complex Gaussian field), `write_mifile` (array -> MIfile in a temp
