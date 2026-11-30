@@ -63,6 +63,16 @@ def test_crosscorr_peak_finds_integer_shift(rng, shift):
         assert np.sign(xpeak) * np.sign(dx) == np.sign(ypeak) * np.sign(dy)
 
 
+def test_crosscorr_peak_overlap_method(rng):
+    """Regression: the 'overlap' subpixel method failed with NumPy 2.5
+    (TypeError: only 0-dimensional arrays can be converted to Python scalars)."""
+    ref = make_speckle((96, 96), 3.0, rng)
+    img = np.roll(ref, (3, -2), axis=(0, 1))
+    xpeak, ypeak, _ = RP.FindCrosscorrPeak(img, ref, SearchRange=8, SubpixelMethod='overlap')
+    assert xpeak == pytest.approx(-2, abs=0.1)
+    assert ypeak == pytest.approx(3, abs=0.1)
+
+
 # ---------------------------------------------------------------- integer pixels
 
 def test_crosscorr_matrix_uint8_matches_float(rng):

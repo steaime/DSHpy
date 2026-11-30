@@ -937,7 +937,8 @@ def FindCrosscorrPeak(Image, Reference, SearchRange, SearchROI=None, SubgridShap
             TopQuadCoords = [[r,c], [r,c+1], [r+1,c], [r+1,c+1]]
             CovarIJ = CalcCrosscorrMatrix(Image, Reference, SearchRange=SearchRange, SearchROI=SearchROI, ValidateInput=False, CovarianceNorm='none')
             CovarII = CalcCrosscorrMatrix(Image, Image, SearchRange=SearchRange, SearchROI=SearchROI, ValidateInput=False, CovarianceNorm='none')
-            b = np.zeros((4,1), dtype=float)
+            # 1D: with b of shape (4,1), a[1]+a[3] below is an array, which float() rejects (NumPy 2.5)
+            b = np.zeros(4, dtype=float)
             M = np.zeros((4,4), dtype=float)
             for i in range(4):
                 ki,li = TopQuadCoords[i]
