@@ -40,6 +40,7 @@ First version with a changelog. It also includes the work done since 1.0 (2023-2
 - `DLSfuncs.merge_results()` crashed with `TypeError` on a file with the wrong number of points, instead of skipping it ([#3](https://github.com/steaime/DSHpy/pull/3)).
 - `NonAffMaps` used `scipy.ndimage` without importing it ([#3](https://github.com/steaime/DSHpy/pull/3)).
 - `dsh-corrmaps` wrote all logs to the first output folder, and crashed on runs with only the non-affine step.
+- `dsh-corrmaps` crashed on every run that computes correlation maps (`AttributeError: 'dict' object has no attribute 'Padding'`): it passed the `kernel_specs` of the configuration file to `CorrMaps`, which takes a `Kernel` object since 2020. `kernel_specs` is given as in the default configuration file (`sigma` and `cutoff`: the kernel extends `int(sigma*cutoff)` pixels on each side of its center) or as written by `Kernel.ToDict()` (with `shape`) ([#6](https://github.com/steaime/DSHpy/pull/6)).
 - `CorrMaps`: pairs of images beyond the last one correlated with the last image instead of being NaN; `cropROI=None` with an unpadded kernel crashed.
 - `Kernel`: 'flat' kernels failed; kernels shared their default convolution options.
 - `SharedFunctions.BisectSorted()` failed on Python < 3.10; `MIfile` failed with float file offsets.

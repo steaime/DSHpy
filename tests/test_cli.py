@@ -4,8 +4,10 @@ import logging
 import os
 import sys
 
+import numpy as np
 import pytest
 
+from DSH import Config, CorrMaps, Kernel
 from DSH import serial_SALSanalysis, serial_corrmap_calc
 
 # dsh-corrmaps flags that skip all the steps of the 'input_N' sections
@@ -52,6 +54,28 @@ def test_corrmaps_cli_nonaff_only_logs_to_its_folder(tmp_path, monkeypatch):
     assert 'NonAffMaps' in (tmp_path / 'naff' / 'DSH.log').read_text()
     assert len(root.handlers) == n_handlers
     assert root.level == level
+
+
+def test_corrmaps_cli_computes_correlation_maps(tmp_path, monkeypatch, write_mifile, speckle_stack):
+    """Regression: dsh-corrmaps passed the kernel_specs of the configuration file (a dict) to
+    CorrMaps, which needs a Kernel object (AttributeError: 'dict' object has no attribute 'Padding').
+    kernel_specs as in the default configuration file: the kernel extends int(sigma*cutoff)
+    pixels on each side of its center, here 2."""
+    meta = {'hdr_len': 0, 'shape': [3, 24, 30], 'px_format': 'f', 'fps': 1.0, 'px_size': 1.0}
+    mi = write_mifile(speckle_stack(n_img=3, shape=(24, 30)).astype(np.float32), name='images')
+    Config.ExportDict(meta, str(tmp_path / 'images_metadata.ini'), section_name='MIfile')
+    cfg = tmp_path / 'cfg.ini'
+    cfg.write_text('[global]\nroot = ' + str(tmp_path) + '\n'
+                   "kernel_specs = {'type':'Gauss','sigma':1.0,'cutoff':2,'padding':1}\n"
+                   'lag_list = [1, 2]\n\n'
+                   '[input_1]\nmi_file = images.dat\nmeta_file = images_metadata.ini\nout_folder = cli\n')
+    monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-silent', '-skip_naff'] + SKIP_INPUT_STEPS[1:])
+    serial_corrmap_calc.main()
+    ker = Kernel.Kernel()
+    ker.Initialize((5, 5), 'Gauss', {'sigma': 1.0}, padding=True)
+    CorrMaps.CorrMaps(mi, str(tmp_path / 'direct'), [1, 2], ker).Compute()
+    for fname in ['CorrMap_d0.dat', 'CorrMap_d0001.dat', 'CorrMap_d0002.dat']:
+        assert (tmp_path / 'cli' / fname).read_bytes() == (tmp_path / 'direct' / fname).read_bytes()
 
 
 def test_corrmaps_cli_one_log_per_folder(tmp_path):
