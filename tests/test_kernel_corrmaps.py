@@ -140,6 +140,15 @@ def test_corrmaps_out_of_range_pairs_are_nan(cmap_result):
     assert np.all(np.isfinite(maps[1][:3]))
 
 
+def test_corr_timetrace_of_one_pixel(cmap_result):
+    """Regression: the time trace of a single pixel failed with NumPy 2.5
+    (ValueError: setting an array element with a sequence)."""
+    cm, maps, _ = cmap_result
+    trace = cm.GetCorrTimetrace([10, 20])  # [lag (d0 first), time]
+    np.testing.assert_allclose(trace, np.array([m[:, 10, 20] for m in maps]), equal_nan=True)
+    cm.CloseMaps()
+
+
 def test_corrmaps_trim_end_nans(tmp_path, write_mifile, speckle_stack):
     mi = write_mifile(speckle_stack(n_img=4, shape=(30, 30)).astype(np.float32))
     cm = CM.CorrMaps(mi, str(tmp_path / 'c'), lagList=[1, 3], convKernel=gauss_kernel())
@@ -159,7 +168,7 @@ def test_corrmaps_reload_from_disk(cmap_result):
 # ---------------------------------------------------------------- VelMaps
 
 def test_velmaps_recover_known_velocity(tmp_path, write_mifile, speckle_stack):
-    """Regression: VelMaps.Compute() with the default method ('lstsq') failed with recent NumPy (2.5)
+    """Regression: VelMaps.Compute() with the default method ('lstsq') failed with NumPy 2.5
     (ValueError: setting an array element with a sequence).
     The correlation maps are replaced by the model for a parabolic velocity profile, with a
     velocity that varies across the image: the velocity maps must give it back."""
@@ -174,6 +183,9 @@ def test_velmaps_recover_known_velocity(tmp_path, write_mifile, speckle_stack):
         model = VM.g2m1_parab(v * lag / fps, q)
         np.broadcast_to(model, (n_img,) + shape).astype(np.float32).tofile(
             os.path.join(out, 'CorrMap_d{0:04d}.dat'.format(lag)))
-    vmaps = VM.VelMaps(cm, z_profile='Parabolic', q_value=q).Compute()
+    vel_maps = VM.VelMaps(cm, z_profile='Parabolic', q_value=q)
+    vmaps = vel_maps.Compute()
     assert vmaps.shape == (n_img, shape[0] * shape[1])  # [time, pixel], pixels in row-major order
     np.testing.assert_allclose(vmaps.reshape((n_img,) + shape), np.broadcast_to(v, (n_img,) + shape), rtol=0.01)
+    # one pixel at a time (this also failed with NumPy 2.5)
+    np.testing.assert_allclose(vel_maps.ProcessSinglePixel([5, 7]), v[5, 7], rtol=0.01)

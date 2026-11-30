@@ -30,6 +30,17 @@ def test_get_image_and_crop(write_mifile, rng):
     np.testing.assert_array_equal(mi.Read(zRange=[1, 4, 2], cropROI=roi), data[1:4:2, 2:6, 3:8])
 
 
+def test_get_timetraces(write_mifile, rng):
+    """Regression: reading one pixel per image failed with NumPy 2.5
+    (ValueError: setting an array element with a sequence)."""
+    data = rng.random((5, 6, 7)).astype(np.float32)
+    mi = write_mifile(data)
+    mi.OpenForReading()
+    np.testing.assert_array_equal(mi.GetTimetraces([2, 3]), data[:, 2, 3])
+    np.testing.assert_array_equal(mi.GetTimetraces([[2, 3], [4, 1]]), data[:, [2, 4], [3, 1]].T)
+    np.testing.assert_array_equal(mi.GetTimetraces([2, 3], zRange=[1, 4, 2]), data[1:4:2, 2, 3])
+
+
 def test_z_average(write_mifile, rng):
     data = rng.random((5, 6, 6)).astype(np.float32)
     mi = write_mifile(data)

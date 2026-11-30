@@ -510,8 +510,9 @@ class MIfile():
         res = np.empty((len(pxLocs), len(list_z)))
         for zidx in range(len(list_z)):
             for pidx in range(len(pxLocs)):
+                # [0]: _read_pixels returns an array, which cannot be assigned to one element (NumPy 2.5)
                 res[pidx,zidx] = self._read_pixels(px_num=1, seek_pos=self._get_offset(img_idx=list_z[zidx],\
-                   row_idx=pxLocs[pidx][0], col_idx=pxLocs[pidx][1]))
+                   row_idx=pxLocs[pidx][0], col_idx=pxLocs[pidx][1]))[0]
         if (len(pxLocs) == 1):
             return res.flatten()
         else:
