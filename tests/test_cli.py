@@ -1,6 +1,7 @@
 """Tests for the command-line entry points (dsh-corrmaps, dsh-sals)."""
 import importlib
 import logging
+import os
 import sys
 
 import pytest
@@ -72,3 +73,15 @@ def test_corrmaps_cli_one_log_per_folder(tmp_path):
     log_b = (tmp_path / 'b' / 'DSH_x.log').read_text()
     assert 'first analysis' in log_a and 'second analysis' not in log_a
     assert 'second analysis' in log_b and 'first analysis' not in log_b
+
+
+def test_default_config_files_are_installed(repo_test_data):
+    """The default configuration files are package data: they must be installed with the package
+    (CI installs the package without -e, so this checks the wheel)."""
+    import DSH
+    repo_cfg = os.path.join(os.path.dirname(repo_test_data), 'config')
+    installed_cfg = os.path.join(os.path.dirname(DSH.__file__), 'config')
+    expected = sorted(f for f in os.listdir(repo_cfg) if f.endswith('.ini'))
+    assert expected
+    missing = [f for f in expected if not os.path.isfile(os.path.join(installed_cfg, f))]
+    assert missing == []

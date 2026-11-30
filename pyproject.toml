@@ -20,12 +20,13 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Image Processing",
 ]
 # Python >= 3.9: needed to build with setuptools >= 77.
-# numpy, scipy, matplotlib: lowest versions the test suite has been run against (on Python 3.7/3.8)
+# numpy, scipy, matplotlib: oldest versions with Python 3.9 wheels, tested in CI
+# (job "oldest" in .github/workflows/tests.yml: keep the two in sync)
 requires-python = ">=3.9"
 dependencies = [
-    "numpy>=1.18",
-    "scipy>=1.4",
-    "matplotlib>=3.1",
+    "numpy>=1.19.5",
+    "scipy>=1.5.4",
+    "matplotlib>=3.3.4",
 ]
 
 [project.optional-dependencies]
@@ -58,3 +59,13 @@ DSH = ["config/*.ini"]
 
 [tool.setuptools.dynamic]
 version = {attr = "DSH.__version__"}
+
+[tool.ruff]
+target-version = "py39"
+# Only the package and its tests (not the notebooks)
+include = ["DSH/**/*.py", "tests/**/*.py"]
+
+[tool.ruff.lint]
+# Rules that catch bugs: syntax errors, undefined names, invalid comparisons, ...
+# Style rules can be enabled gradually.
+select = ["E9", "F63", "F7", "F82"]

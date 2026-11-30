@@ -21,7 +21,23 @@ python -m pytest -k corrmaps                   # tests whose name matches
 python -m pytest -x -vv                        # stop at first failure, verbose
 ```
 
-If the `DSH` conda env has no pytest: `conda install -n DSH pytest`.
+The tests import the installed `DSH` package: without the `pip install` above they fail
+with `ModuleNotFoundError: No module named 'DSH'`.
+
+## Continuous integration
+
+On every push to `master`, on every pull request and once a week, GitHub Actions
+(`.github/workflows/tests.yml`) runs:
+
+- the test suite on Linux and Windows with Python 3.9 to 3.14 (latest numpy, scipy,
+  matplotlib), on macOS with Python 3.12, with the oldest supported numpy, scipy and
+  matplotlib (Python 3.9), and with all optional dependencies (with a coverage report);
+- `ruff check` (rules and files in `[tool.ruff]` of `pyproject.toml`);
+- the build of the sdist and wheel, checked with `twine check --strict`.
+
+CI installs the package without `-e` and runs `pytest` (not `python -m pytest`, which
+would import `DSH` from the repository folder), so the tests run on the package as users
+install it. To run the linter locally: `python -m pip install ruff`, then `ruff check`.
 
 ## What is covered
 
@@ -30,10 +46,10 @@ If the `DSH` conda env has no pytest: `conda install -n DSH pytest`.
 | `test_mifile.py` | `MIfile` | write/read round-trip for 8/16-bit, float, double; crop ROI and z-range; header and gap bytes; export; merge; coarse-graining (with NaNs) against a numpy reference |
 | `test_imgfilters.py` | `ImgFilters` | envelope estimation (masked normalized convolution, Gaussian attenuation of a sinusoid, dark offset); envelope removal flattens images and leaves masked pixels untouched; `full`/`fluct` modes; drifting fringes on frozen speckles: spurious decay of the ROI correlation removed; sliding-window averaging of envelopes on images i-N...i+N (constant and Gaussian weights, truncation at the stack ends); averaging-window calibration (frozen vs independent speckles, noise variance vs measured structure function, Gaussian weights for drifting envelopes); diagnostics (speckle size, multiplicative vs additive modulation); MIfile round trip (uint8 output, clipping, coarse-grained envelope file, metadata) |
 | `test_kernel_corrmaps.py` | `Kernel`, `CorrMaps` | kernel normalization/symmetry; convolution edge normalization; correlation maps on synthetic speckle: identical frames give 1, independent speckles give ~0, intensity rescaling is irrelevant, contrast d0 ~ 1; reload from `CorrMapsConfig.ini` |
-| `test_models.py` | `VelMaps`, `SALS`, `PostProcFunctions` | g2-1 models for parabolic/affine profiles (limits, q-scaling); LUT inversion round-trip; multilag displacements; r -> q conversion (small-angle limit, Snell); stretched-exponential fits recover known relaxation times, exponents and baselines |
+| `test_models.py` | `VelMaps`, `SALS`, `PostProcFunctions` | g2-1 models for parabolic/affine profiles (limits, q-scaling); LUT inversion round-trip; multilag displacements; r -> q conversion (small-angle limit, Snell); stretched-exponential fits recover known relaxation times, exponents and baselines; polar profiles: `ProbeLocation2D`, `radialAverage` and `FindAzimuthalExtrema` on images with a known angular structure |
 | `test_roiproc.py` | `ROIproc` | mask generation; ROI averages; drift detection recovers a known speckle translation; sub-pixel peak finder |
 | `test_utils.py` | `SharedFunctions`, `Config` | string parsing, range validation, angle wrapping, file search, ini import/export (also of NumPy scalars and arrays nested in lists, tuples and dicts) |
-| `test_cli.py` | `serial_corrmap_calc`, `serial_SALSanalysis` | `main()` entry points exist; importing the SALS script has no side effects; missing config returns exit code 1 and leaves the root logger as it was |
+| `test_cli.py` | `serial_corrmap_calc`, `serial_SALSanalysis` | `main()` entry points exist; importing the SALS script has no side effects; missing config returns exit code 1 and leaves the root logger as it was; `dsh-corrmaps` writes one log file per output folder (also in non-affine-only runs); the default config files are installed with the package |
 
 `conftest.py` holds the shared fixtures: `make_speckle()` (fully developed speckle via a
 low-pass filtered complex Gaussian field), `write_mifile` (array -> MIfile in a temp

@@ -1,4 +1,6 @@
 # DSHpy
+[![tests](https://github.com/steaime/DSHpy/actions/workflows/tests.yml/badge.svg)](https://github.com/steaime/DSHpy/actions/workflows/tests.yml)
+
  DSHpy is a python package developed to analyze Dynamic Speckle Holography (DSH) videos as illustrated in: S. Aime, M. Sabato, L. Xiao, and D. Weitz, *Dynamic Speckle Holography*, Phys. Rev. Lett. (2021).
  
  The package takes videos of speckle patterns in the form of Multi-Image files (MIfiles) and computes correlation functions resolved in space and time. 
