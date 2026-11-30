@@ -1,4 +1,5 @@
-"""Tests for DSH.Kernel and DSH.CorrMaps (spatially resolved correlation maps)."""
+"""Tests for DSH.Kernel and DSH.CorrMaps (spatially resolved correlation maps),
+and for VelMaps.Compute() on correlation maps."""
 import os
 
 import numpy as np
@@ -6,6 +7,7 @@ import pytest
 
 from DSH import Kernel as K
 from DSH import CorrMaps as CM
+from DSH import VelMaps as VM
 
 
 def gauss_kernel(shape=(7, 7), sigma=(2.0, 2.0), padding=False):
@@ -152,3 +154,26 @@ def test_corrmaps_reload_from_disk(cmap_result):
     stack = cm2.ReadAllCorrMaps()
     np.testing.assert_allclose(np.asarray(stack[1]), maps[1], equal_nan=True)
     cm2.CloseMaps()
+
+
+# ---------------------------------------------------------------- VelMaps
+
+def test_velmaps_recover_known_velocity(tmp_path, write_mifile, speckle_stack):
+    """Regression: VelMaps.Compute() with the default method ('lstsq') failed with recent NumPy (2.5)
+    (ValueError: setting an array element with a sequence).
+    The correlation maps are replaced by the model for a parabolic velocity profile, with a
+    velocity that varies across the image: the velocity maps must give it back."""
+    fps, q, lags, n_img, shape = 10.0, 4.25, [1, 2, 4], 12, (20, 24)
+    rows, cols = np.indices(shape)
+    v = 0.1 + 0.005 * rows + 0.002 * cols
+    mi = write_mifile(speckle_stack(n_img=n_img, shape=shape).astype(np.float32), fps=fps)
+    out = str(tmp_path / 'cmaps')
+    cm = CM.CorrMaps(mi, out, lagList=lags, convKernel=gauss_kernel(padding=True))
+    cm.Compute()
+    for lag in lags:
+        model = VM.g2m1_parab(v * lag / fps, q)
+        np.broadcast_to(model, (n_img,) + shape).astype(np.float32).tofile(
+            os.path.join(out, 'CorrMap_d{0:04d}.dat'.format(lag)))
+    vmaps = VM.VelMaps(cm, z_profile='Parabolic', q_value=q).Compute()
+    assert vmaps.shape == (n_img, shape[0] * shape[1])  # [time, pixel], pixels in row-major order
+    np.testing.assert_allclose(vmaps.reshape((n_img,) + shape), np.broadcast_to(v, (n_img,) + shape), rtol=0.01)

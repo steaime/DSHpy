@@ -1,11 +1,12 @@
 # DSHpy
 [![tests](https://github.com/steaime/DSHpy/actions/workflows/tests.yml/badge.svg)](https://github.com/steaime/DSHpy/actions/workflows/tests.yml)
 
- DSHpy is a python package developed to analyze Dynamic Speckle Holography (DSH) videos as illustrated in: S. Aime, M. Sabato, L. Xiao, and D. Weitz, *Dynamic Speckle Holography*, Phys. Rev. Lett. (2021).
- 
- The package takes videos of speckle patterns in the form of Multi-Image files (MIfiles) and computes correlation functions resolved in space and time. 
+ DSHpy is a python package developed to analyze Dynamic Speckle Holography (DSH) videos, as illustrated in: S. Aime, M. Sabato, L. Xiao, and D. A. Weitz, *Dynamic Speckle Holography*, [Phys. Rev. Lett. **127**, 088003 (2021)](https://doi.org/10.1103/PhysRevLett.127.088003).
+
+ The package takes videos of speckle patterns in the form of Multi-Image files (MIfiles) and computes correlation functions resolved in space and time.
  In addition, it uses the correlation values to compute displacements and velocity maps.
- 
+ It also processes small angle light scattering (SALS) and dynamic light scattering (DLS) data.
+
 ## Installation
  DSHpy requires Python 3.9 or newer. From a clone of this repository (`-e` installs it in editable mode, so that changes to the code are picked up without reinstalling):
 ```
@@ -23,11 +24,66 @@ python -m pip install -e .
 
  Installing the package also installs two commands: `dsh-corrmaps` (batch correlation and velocity maps, see `DSH/config/serial_corrmap_config.ini`) and `dsh-sals` (batch SALS analysis, see `DSH/config/SALS_config.ini`).
 
-## Usage
- The package comes with tutorials that illustrate how to: (1) work with MIfiles; (2) compute correlation maps; (3) convert the correlation maps into displacements and velocity maps.
+## Quick start
+ From a video of speckle patterns, saved as an MIfile (a raw binary file with the images one after the other) and its metadata (an `.ini` file with the number and shape of the images, the pixel format, the frame rate, ...: see `DSH/test/metadata.ini` for an example):
+```python
+from DSH import MIfile as MI
+from DSH import Kernel
+from DSH import CorrMaps as CM
+from DSH import VelMaps as VM
 
- In addition, the package includes one module (SALS) to process small angle light scattering data. One tutorial is dedicated to SALS analysis using this python package.
+mi_file = MI.MIfile('images.dat', 'metadata.ini')
 
+# Spatial weights of the correlations: Gaussian kernel, 11x11 pixels, sigma = 2.5 pixels
+kernel = Kernel.Kernel()
+kernel.Initialize(shape=11, kernel_type='Gauss', params={'sigma': 2.5}, padding=True)
+
+# Correlation maps for delays of 1, 2, 4 and 8 images, saved in the folder 'analysis'
+corr_maps = CM.CorrMaps(mi_file, 'analysis', [1, 2, 4, 8], kernel)
+cmaps = corr_maps.Compute(return_maps=True)
+# cmaps[0]: contrast (d0); cmaps[i]: correlations for the i-th delay, normalized by d0.
+# Each is an array [time, row, column]
+
+# Velocity maps from the correlation maps, saved in the same folder (_vMap.dat).
+# q_value: scattering vector projected on the image plane. With q in 1/um and the frame
+# rate (fps in metadata.ini) in images per second, velocities are in um/s
+vel_maps = VM.VelMaps(corr_maps, z_profile='Parabolic', q_value=4.25)
+vmaps = vel_maps.Compute()
+# vmaps: array [time, pixel], pixels in row-major order
+```
+
+## Modules
+| Module | Purpose |
+|---|---|
+| `MIfile`, `MIstack` | Read and write MIfiles; handle several MIfiles as one stack; export and coarse-grain them |
+| `ImgFilters` | Remove smooth intensity envelopes (e.g. slowly evolving fringes) from speckle images |
+| `Kernel` | Spatial weights used to compute correlation maps |
+| `CorrMaps` | Intensity correlation maps, resolved in space and time |
+| `VelMaps` | Displacement and velocity maps from correlation maps |
+| `NonAffMaps` | Maps of out-of-plane mean square displacements, from correlation maps of light scattered at small and large angles |
+| `CorrDecay` | Maps of relaxation times: stretched-exponential fits of coarse-grained correlation maps |
+| `ROIproc` | Averages and time correlations on regions of interest (ROIs): static and dynamic light scattering, drift correction |
+| `SALS` | Small angle light scattering |
+| `DLSfuncs` | Correlation functions from ALV correlators: averages, CONTIN-like inversion |
+| `PostProcFunctions` | Post-processing of images and maps: radial and azimuthal averages, profiles, convolutions with NaNs |
+| `IOfunctions`, `Config`, `SharedFunctions` | Input/output of results, `.ini` configuration files, utilities |
+
+## Tutorials
+ The Jupyter notebooks in this repository illustrate how to use the package:
+
+| Notebook | Content |
+|---|---|
+| `tutorial1_mifiles.ipynb` | MIfiles and MIstacks; removal of intensity envelopes |
+| `tutorial2_corrmaps.ipynb` | Kernels and correlation maps |
+| `tutorial3_velmaps.ipynb` | Displacements and velocity maps |
+| `tutorial4_ROIs.ipynb` | Processing regions of interest |
+| `tutorial5_SALS.ipynb` | Small angle light scattering |
+| `tutorial6_DriftCorrection.ipynb` | Speckle translations and drift correction |
+| `tutorial7_DLSanalysis.ipynb` | DLS data from a commercial ALV goniometer |
+
+ Tutorials 1 and 2 run on the small sample files in `DSH/test` (and on synthetic data). The others, and the `example*` notebooks, need experimental data that are not distributed with the package.
+
+## Logging
  DSHpy reports progress and problems through Python's `logging` module, with one logger per module (`DSH.CorrMaps`, `DSH.VelMaps`, ...). Warnings are printed by default; to also see the progress messages, in a script or notebook:
 ```python
 import logging
@@ -35,6 +91,26 @@ logging.basicConfig(level=logging.INFO)          # all messages from INFO up
 logging.getLogger('DSH').setLevel(logging.DEBUG) # more details from DSHpy only
 ```
 
+## Citing DSHpy
+ If you use DSHpy in your research, please cite:
+
+ S. Aime, M. Sabato, L. Xiao, and D. A. Weitz, *Dynamic Speckle Holography*, Phys. Rev. Lett. **127**, 088003 (2021), [doi:10.1103/PhysRevLett.127.088003](https://doi.org/10.1103/PhysRevLett.127.088003)
+```bibtex
+@article{Aime2021,
+  title   = {Dynamic Speckle Holography},
+  author  = {Aime, Stefano and Sabato, Matteo and Xiao, Lizhi and Weitz, David A.},
+  journal = {Physical Review Letters},
+  volume  = {127},
+  number  = {8},
+  pages   = {088003},
+  year    = {2021},
+  doi     = {10.1103/PhysRevLett.127.088003}
+}
+```
+ and mention the version of DSHpy that you used (`DSH.__version__`). The citation is also in [CITATION.cff](CITATION.cff), from which GitHub generates the "Cite this repository" entry of this page.
+
+## Development
+ Changes between versions are listed in [CHANGELOG.md](CHANGELOG.md). To run the tests, install the package with `pip install -e ".[test]"` and run `python -m pytest` (see [tests/README.md](tests/README.md)); GitHub Actions runs them on Linux, Windows and macOS for every pull request. Bugs and questions: [GitHub issues](https://github.com/steaime/DSHpy/issues).
 
 ## License
  DSHpy is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version (SPDX: `GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full text.

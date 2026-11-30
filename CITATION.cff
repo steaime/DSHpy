@@ -1,0 +1,49 @@
+cff-version: 1.2.0
+message: >-
+  If you use DSHpy, please cite the article below. To make your analysis
+  reproducible, please also mention the version of DSHpy that you used.
+title: "DSHpy: analysis of Dynamic Speckle Holography videos"
+type: software
+authors:
+  - family-names: Aime
+    given-names: Stefano
+    orcid: "https://orcid.org/0000-0002-0357-6983"
+version: "1.1"
+date-released: "2026-11-30"
+license: GPL-3.0-or-later
+repository-code: "https://github.com/steaime/DSHpy"
+abstract: >-
+  DSHpy analyzes videos of speckle patterns (Dynamic Speckle Holography,
+  light scattering): it computes correlation functions resolved in space and
+  time, and derives displacement and velocity maps from them. It also
+  processes small angle light scattering (SALS) and dynamic light scattering
+  (DLS) data.
+keywords:
+  - speckle
+  - dynamic speckle holography
+  - light scattering
+  - DLS
+  - SALS
+  - image correlation
+preferred-citation:
+  type: article
+  title: "Dynamic Speckle Holography"
+  authors:
+    - family-names: Aime
+      given-names: Stefano
+      orcid: "https://orcid.org/0000-0002-0357-6983"
+    - family-names: Sabato
+      given-names: Matteo
+      orcid: "https://orcid.org/0000-0001-8950-9046"
+    - family-names: Xiao
+      given-names: Lizhi
+    - family-names: Weitz
+      given-names: David A.
+      orcid: "https://orcid.org/0000-0001-6678-5208"
+  journal: "Physical Review Letters"
+  volume: 127
+  issue: 8
+  start: "088003"
+  year: 2021
+  month: 8
+  doi: "10.1103/PhysRevLett.127.088003"

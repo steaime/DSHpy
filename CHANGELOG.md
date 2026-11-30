@@ -1,0 +1,54 @@
+# Changelog
+
+Notable changes to DSHpy. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+- Continuous integration (GitHub Actions): tests on Linux, Windows and macOS with Python 3.9 to 3.14, with the oldest supported numpy, scipy and matplotlib, and with all optional packages (coverage report); `ruff` linting; build of the sdist and wheel, checked with `twine` ([#2](https://github.com/steaime/DSHpy/pull/2)).
+- `DSH.CorrDecay`: the correlation decay analysis (coarse-graining of correlation maps, stretched-exponential fits, diagnostic plots, `correlation_decay_analysis()`), moved out of `PostProcFunctions`, which still exposes it ([#3](https://github.com/steaime/DSHpy/pull/3)).
+- `SharedFunctions.ImportOptional()`: imports an optional package, or raises an `ImportError` saying how to install it ([#3](https://github.com/steaime/DSHpy/pull/3)).
+- `CITATION.cff`, this changelog, and README sections on usage, modules and citing DSHpy.
+
+### Changed
+- Every module logs through its own logger (`DSH.CorrMaps`, `DSH.VelMaps`, ...) instead of the root logger, and DSHpy no longer configures logging by itself: before, its first message ran `logging.basicConfig()`, so a later `logging.basicConfig()` in the user's code did nothing. Warnings printed by default no longer start with `WARNING:root:` ([#3](https://github.com/steaime/DSHpy/pull/3)).
+- Optional packages (emcee, pandas, astropy, scikit-image, cvxpy) are imported only by the functions that need them: importing DSHpy no longer prints warnings when they are missing ([#3](https://github.com/steaime/DSHpy/pull/3)).
+- Without emcee or pandas, `VelMaps.MCsamplePixel()` and `VelMaps.RefineMC()` raise `ImportError` instead of returning `None`; without scikit-image, `PostProcFunctions.DownsampleImage()` exists and raises `ImportError` when called ([#3](https://github.com/steaime/DSHpy/pull/3)).
+- "Created folder" messages are logged (level INFO) instead of printed; missing-file warnings of `VelMaps` are logged instead of printed ([#3](https://github.com/steaime/DSHpy/pull/3)).
+
+### Fixed
+- `VelMaps.Compute()` with the default method (`'lstsq'`) failed with recent NumPy (2.5): `ValueError: setting an array element with a sequence`.
+- `PostProcFunctions.ProbeLocation2D()` (without `coords`), `radialAverage()` and `FindAzimuthalExtrema()` failed with `NameError`/`AttributeError` since February 2023 ([#2](https://github.com/steaime/DSHpy/pull/2)).
+- `DLSfuncs.merge_results()` crashed with `TypeError` on a file with the wrong number of points, instead of skipping it ([#3](https://github.com/steaime/DSHpy/pull/3)).
+- `NonAffMaps` used `scipy.ndimage` without importing it ([#3](https://github.com/steaime/DSHpy/pull/3)).
+
+## [1.1] - 2026-11-30
+
+First version with a changelog. It also includes the work done since 1.0 (2023-2026), listed here only in short: averaging of g2-1 on arbitrary intervals and in parallel; correlation maps with `save_tRange`; `ROIproc.CalcCorrelation()`; subpixel drift correction; background and exposure time corrections; custom image times; DLS analysis (`DLSfuncs`); coarse-graining of correlation maps and stretched-exponential fits; RheoDLS example.
+
+### Added
+- `pyproject.toml` (replaces `setup.py`): installation with `pip install`, optional dependency groups `mcmc`, `postproc`, `dls`, `all` and `test`.
+- Commands `dsh-corrmaps` and `dsh-sals`, installed with the package (batch correlation and velocity maps, batch SALS analysis).
+- `ImgFilters`: removal of smooth intensity envelopes (e.g. slowly evolving fringes) from speckle images, with diagnostics and calibration of the averaging window.
+- Test suite (pytest) on synthetic speckle data.
+- `SharedFunctions.IntegerOverflowWarning`, raised where integer arithmetic on pixel values may overflow.
+
+### Changed
+- MIfiles return pixels in their native type (e.g. uint8 for 8-bit images) instead of int32/float64: about 50x faster and 4x less memory for 8-bit images. Products and squares of images are computed in float64.
+- Requires Python 3.9 or newer; numpy, scipy and matplotlib are declared dependencies.
+- License stated as GPL-3.0-or-later (SPDX).
+- Importing `serial_SALSanalysis` no longer runs the analysis.
+
+### Fixed
+- With NumPy 2, `Config` wrote NumPy numbers as `np.int64(5)`, which could not be read back (e.g. by `MIfile.MergeMIfiles()`).
+- `dsh-corrmaps` wrote all logs to the first output folder, and crashed on runs with only the non-affine step.
+- `CorrMaps`: pairs of images beyond the last one correlated with the last image instead of being NaN; `cropROI=None` with an unpadded kernel crashed.
+- `Kernel`: 'flat' kernels failed; kernels shared their default convolution options.
+- `SharedFunctions.BisectSorted()` failed on Python < 3.10; `MIfile` failed with float file offsets.
+
+## 1.0 and earlier
+
+Versions 0.0.1 (2020-05-28) to 1.0 (2023-06-09) were not tagged: their numbers were set in `setup.py`. See the git history.
+
+[Unreleased]: https://github.com/steaime/DSHpy/compare/v1.1...HEAD
+[1.1]: https://github.com/steaime/DSHpy/releases/tag/v1.1
