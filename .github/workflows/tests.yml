@@ -38,12 +38,20 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
         deps: [latest]
+        # Python 3.9 (end of life) is not available for ubuntu-latest (Ubuntu 26.04)
+        # but it still is for Ubuntu 24.04: Python 3.9 on Linux is tested there
+        exclude:
+          - os: ubuntu-latest
+            python: "3.9"
         include:
+          - os: ubuntu-24.04
+            python: "3.9"
+            deps: latest
           - os: macos-latest
             python: "3.12"
             deps: latest
           # Lowest versions of numpy, scipy and matplotlib declared in pyproject.toml
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             python: "3.9"
             deps: oldest
           # All optional dependencies, with a coverage report
