@@ -33,8 +33,8 @@ First version with a changelog. It also includes the work done since 1.0 (2023-2
 ### Fixed
 - With NumPy 2, `Config` wrote NumPy numbers as `np.int64(5)`, which could not be read back (e.g. by `MIfile.MergeMIfiles()`).
 - With NumPy 2.5, `ValueError: setting an array element with a sequence` in `VelMaps.Compute()` with the default method (`'lstsq'`), and wherever single pixels were read: `MIfile.GetTimetraces()`, `CorrMaps.GetCorrTimetrace()` and `MIstack.GetTimetrace()` for one pixel, `VelMaps.ProcessSinglePixel()` ([#4](https://github.com/steaime/DSHpy/pull/4)).
-- With NumPy 2.5, `TypeError: only 0-dimensional arrays can be converted to Python scalars` in `ROIproc.FindCrosscorrPeak()` with `SubpixelMethod='overlap'`, also used by `ROIproc.doDLS()` with `drift_method='overlap'`.
-- With NumPy 2, `MIfile.GetImage()` with a negative index (the Nth last image) failed with `OverflowError: Python integer -1 out of bounds for uint64`.
+- With NumPy 2.5, `TypeError: only 0-dimensional arrays can be converted to Python scalars` in `ROIproc.FindCrosscorrPeak()` with `SubpixelMethod='overlap'`, also used by `ROIproc.doDLS()` with `drift_method='overlap'` ([#6](https://github.com/steaime/DSHpy/pull/6)).
+- With NumPy 2, `MIfile.GetImage()` with a negative index (the Nth last image) failed with `OverflowError: Python integer -1 out of bounds for uint64` ([#6](https://github.com/steaime/DSHpy/pull/6)).
 - `VelMaps.g2m1_parab()` warned on NaN displacements (image pairs beyond the last image) ([#4](https://github.com/steaime/DSHpy/pull/4)).
 - `PostProcFunctions.ProbeLocation2D()` (without `coords`), `radialAverage()` and `FindAzimuthalExtrema()` failed with `NameError`/`AttributeError` since February 2023 ([#2](https://github.com/steaime/DSHpy/pull/2)).
 - `DLSfuncs.merge_results()` crashed with `TypeError` on a file with the wrong number of points, instead of skipping it ([#3](https://github.com/steaime/DSHpy/pull/3)).
