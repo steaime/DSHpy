@@ -524,8 +524,11 @@ class MIstack():
                             if use_mask:
                                 res[pidx, lidx, tidx] = np.nanmean(np.multiply(cur_mifile.GetImage(img_idx=img_idx, cropROI=mask_cropROI), pxLocs[pidx], dtype=np.float64)) * 1.0/mask_avg[pidx]
                             else:
-                                res[pidx, lidx, tidx] = cur_mifile._read_pixels(px_num=readConsecutive,\
+                                px_values = cur_mifile._read_pixels(px_num=readConsecutive,\
                                            seek_pos=cur_mifile._get_offset(img_idx=img_idx, row_idx=pxLocs[pidx][0], col_idx=pxLocs[pidx][1]))
+                                # one pixel: res[pidx, lidx, tidx] is a single element, and an array
+                                # cannot be assigned to it (NumPy 2.5)
+                                res[pidx, lidx, tidx] = px_values if readConsecutive>1 else px_values[0]
         if readConsecutive>1:
             res = np.moveaxis(res, -1, 1)
             new_shape = (res.shape[0]*res.shape[1], res.shape[2], res.shape[3])
