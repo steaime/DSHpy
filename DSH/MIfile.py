@@ -12,6 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 from DSH import Config as cf
 from DSH import SharedFunctions as sf
 
+logger = logging.getLogger(__name__)
+
 _data_depth = {'b':1, 'B':1, '?':1, 'h':2, 'H':2, 'i':4, 'I':4, 'f':4, 'd':8}
 _data_types = {'b':np.int8, 'B':np.uint8, '?':bool, 'h':np.int16, 'H':np.uint16, 'i':np.int32, 'I':np.uint32, 'f':np.float32, 'd':np.float64}
 
@@ -57,7 +59,7 @@ def MergeMIfiles(MergedFileName, MIfileList, MergedMetadataFile=None, MergeAxis=
     if (len(MoveAxes)>0):
         if (type(MoveAxes[0]) is int):
             MoveAxes = [MoveAxes]
-    logging.info('MIfile.MergeMIfiles() procedure started. ' + str(len(MIfileList)) + ' MIfiles to be merged into ' + str(MergedFileName))
+    logger.info('MIfile.MergeMIfiles() procedure started. ' + str(len(MIfileList)) + ' MIfiles to be merged into ' + str(MergedFileName))
     strLog = 'Merging along Axis ' + str(MergeAxis)
     if len(MoveAxes)>0:
         strLog += '; followed by np.moveaxis moves: ' + str(MoveAxes)
@@ -65,7 +67,7 @@ def MergeMIfiles(MergedFileName, MIfileList, MergedMetadataFile=None, MergeAxis=
         strLog += '. No final reshaping'
     else:
         strLog += '. Reshape output to ' + str(FinalShape)
-    logging.info(strLog)
+    logger.info(strLog)
     
     # Load all MIfiles and generate output metadata
     mi_in_list = []
@@ -79,10 +81,10 @@ def MergeMIfiles(MergedFileName, MIfileList, MergedMetadataFile=None, MergeAxis=
     for midx in range(len(MIfileList)):
         if (type(MIfileList[midx]) is list):
             add_mi = MIfile(MIfileList[midx][0], MIfileList[midx][1])
-            logging.debug('MergeMIfiles(): adding new MIfile object with filename ' + str(MIfileList[midx][0]))
+            logger.debug('MergeMIfiles(): adding new MIfile object with filename ' + str(MIfileList[midx][0]))
         else:
             add_mi = MIfileList[midx]
-            logging.debug('MergeMIfiles(): adding existing MIfile object (' + str(MIfileList[midx].FileName) + ')')
+            logger.debug('MergeMIfiles(): adding existing MIfile object (' + str(MIfileList[midx].FileName) + ')')
         mi_in_list.append(add_mi)
         cur_format = add_mi.DataFormat()
         cur_MIshape = add_mi.GetShape()
@@ -103,7 +105,7 @@ def MergeMIfiles(MergedFileName, MIfileList, MergedMetadataFile=None, MergeAxis=
                                   ' and ' + str(cur_MIshape) + ' along axis ' + str(MergeAxis) +\
                                   ' (sizes on axis ' + str(ax) + ' do not match)')
             assert out_meta['px_format'] == cur_format, 'MIfiles should all have the same pixel format'
-        logging.debug('Current shape is ' + str(cur_MIshape) + '. Output shape updated to ' + str(out_meta['shape']))
+        logger.debug('Current shape is ' + str(cur_MIshape) + '. Output shape updated to ' + str(out_meta['shape']))
     
     if (FinalShape is not None):
         re_shape = list(FinalShape.copy())
@@ -114,7 +116,7 @@ def MergeMIfiles(MergedFileName, MIfileList, MergedMetadataFile=None, MergeAxis=
                              ' into shape ' + str(re_shape) + ': pixel number is not conserved (' + str(np.prod(re_shape)) +\
                              '!=' + str(np.prod(out_meta['shape'])) + ')!'
         out_meta['shape'] = list(re_shape)
-        logging.debug('Output shape should be ' + str(re_shape))
+        logger.debug('Output shape should be ' + str(re_shape))
         
     if (MergedMetadataFile is not None):
         conf = cf.Config()
@@ -125,21 +127,21 @@ def MergeMIfiles(MergedFileName, MIfileList, MergedMetadataFile=None, MergeAxis=
     if (MergeAxis==0 and len(MoveAxes)==0):
         for cur_mifile in mi_in_list:
             outMIfile.WriteData(cur_mifile.Read(closeAfter=True), closeAfter=False)
-            logging.debug('MIfile ' + str(cur_mifile.FileName) + ' read and directly transfered to output MIfile')
+            logger.debug('MIfile ' + str(cur_mifile.FileName) + ' read and directly transfered to output MIfile')
         outMIfile.Close()
     else:
         write_data = mi_in_list[0].Read(closeAfter=True)
-        logging.debug('Writing buffer initialized with first MIfile (' + str(mi_in_list[0].FileName) + '). Shape is ' + str(write_data.shape))
+        logger.debug('Writing buffer initialized with first MIfile (' + str(mi_in_list[0].FileName) + '). Shape is ' + str(write_data.shape))
         for midx in range(1, len(mi_in_list)):
             cur_buf = mi_in_list[midx].Read(closeAfter=True)
             write_data = np.append(write_data, cur_buf, axis=MergeAxis)
-            logging.debug('MIfile #' + str(midx) + ' (' + str(mi_in_list[midx].FileName) + ') with shape ' + str(cur_buf.shape) +\
+            logger.debug('MIfile #' + str(midx) + ' (' + str(mi_in_list[midx].FileName) + ') with shape ' + str(cur_buf.shape) +\
                           ' appended to writing buffer along axis ' + str(MergeAxis) + '. Current shape is ' + str(write_data.shape))
         for move in MoveAxes:
             write_data = np.moveaxis(write_data, move[0], move[1])
-            logging.debug('Axis ' + str(move[0]) + ' moved to position ' + str(move[1]) + '. Current shape is ' + str(write_data.shape))
+            logger.debug('Axis ' + str(move[0]) + ' moved to position ' + str(move[1]) + '. Current shape is ' + str(write_data.shape))
         outMIfile.WriteData(write_data, closeAfter=True)
-        logging.debug('Final buffer with shape ' + str(write_data.shape) + ' written to output MIfile ' + str(outMIfile.FileName))
+        logger.debug('Final buffer with shape ' + str(write_data.shape) + ' written to output MIfile ' + str(outMIfile.FileName))
     
     return outMIfile
 
@@ -238,7 +240,7 @@ def ReadBinary(fname, shape, px_format, offset=0, endian=''):
             _warn_integer_pixels(px_format, stacklevel=4)
             return res
     else:
-        logging.warn('DSH.MIfile.ReadBinary WARNING: binary file {0} not found. None returned'.format(fname))
+        logger.warning('DSH.MIfile.ReadBinary WARNING: binary file {0} not found. None returned'.format(fname))
         return None
 
 def WriteBinary(fname, data, data_format, hdr_list=None):
@@ -254,7 +256,7 @@ def WriteBinary(fname, data, data_format, hdr_list=None):
     fwrite = open(fname, 'wb')
     if (hdr_list is not None):
         buf = bytes()
-        logging.debug('writing {0} elements to binary header'.format(len(hdr_list)))
+        logger.debug('writing {0} elements to binary header'.format(len(hdr_list)))
         for elem in hdr_list:
             buf += struct.pack(elem)
         fwrite.write(buf)
@@ -331,10 +333,10 @@ class MIfile():
         self.ReadFileHandle = None
         self.WriteFileHandle = None
         self.debugMode = True
-        logging.debug('MIfile object created with filename ' + str(FileName))
+        logger.debug('MIfile object created with filename ' + str(FileName))
         if (MetaData is None and FileName is not None):
             MetaData = os.path.splitext(FileName)[0] + '_metadata.ini'
-            logging.debug('MIfile - Metadata filename automatically generated: ' + str(MetaData))
+            logger.debug('MIfile - Metadata filename automatically generated: ' + str(MetaData))
         self._load_metadata(MetaData)
     
     def __repr__(self):
@@ -553,12 +555,12 @@ class MIfile():
         if (not self.IsOpenWriting()):
             if appendMode:
                 self.WriteFileHandle = open(fName, 'ab')
-                logging.debug('MIfile ' + str(fName) + ' opened for appending')
+                logger.debug('MIfile ' + str(fName) + ' opened for appending')
             else:
                 self.WriteFileHandle = open(fName, 'wb')
-                logging.debug('MIfile ' + str(fName) + ' opened for writing')
+                logger.debug('MIfile ' + str(fName) + ' opened for writing')
         else:
-            logging.debug('MIfile ' + str(fName) + ' was already open')
+            logger.debug('MIfile ' + str(fName) + ' was already open')
         if (WriteHeader is not None):
             buf = bytes()
             for elem_hdr in WriteHeader:
@@ -573,31 +575,31 @@ class MIfile():
         self.OpenForWriting(appendMode=appendMode)
         nelems = sf.IterableShape(data_arr)
         if (nelems > self.MaxBufferSize):
-            logging.info('MIfile.WriteData: writing large array ({0} elements) in bunches of {1}'.format(nelems, self.MaxBufferSize))
+            logger.info('MIfile.WriteData: writing large array ({0} elements) in bunches of {1}'.format(nelems, self.MaxBufferSize))
             for i in range(0, nelems, np.uint64(self.MaxBufferSize)):
                 j = np.uint64(min(i+self.MaxBufferSize, nelems))
                 self.WriteFileHandle.write(self._imgs_to_bytes(data_arr.flat[i:j], self.PixelFormat, do_flatten=True))
-                logging.debug('MIfile.WriteData: x-sections {0}-{1} out of {2} written to file'.format(i, j, nelems))
+                logger.debug('MIfile.WriteData: x-sections {0}-{1} out of {2} written to file'.format(i, j, nelems))
         else:
             self.WriteFileHandle.write(self._imgs_to_bytes(data_arr, self.PixelFormat, do_flatten=True))
         if isinstance(data_arr, np.ndarray):
-            logging.debug('ndarray of shape ' + str(data_arr.shape) + ' successfully written to MIfile ' + str(self.FileName))
+            logger.debug('ndarray of shape ' + str(data_arr.shape) + ' successfully written to MIfile ' + str(self.FileName))
         else:
-            logging.debug('non-ndarray of size ' + str(sys.getsizeof(data_arr)) + ' successfully written to MIfile ' + str(self.FileName))
+            logger.debug('non-ndarray of size ' + str(sys.getsizeof(data_arr)) + ' successfully written to MIfile ' + str(self.FileName))
         if (closeAfter):
             self.Close(write=True, read=False)
-            logging.debug('MIfile ' + str(self.FileName) + ' closing after writing')
+            logger.debug('MIfile ' + str(self.FileName) + ' closing after writing')
         else:
             self.WriteFileHandle.flush()
-            logging.debug('MIfile ' + str(self.FileName) + ' flushing without closing after writing')
+            logger.debug('MIfile ' + str(self.FileName) + ' flushing without closing after writing')
 
     def Close(self, read=True, write=True):
         if (write and self.WriteFileHandle is not None):
-            logging.debug('MIfile closed writing file handle')
+            logger.debug('MIfile closed writing file handle')
             self.WriteFileHandle.close()
             self.WriteFileHandle = None
         if (read and self.ReadFileHandle is not None):
-            logging.debug('MIfile closed reading file handle')
+            logger.debug('MIfile closed reading file handle')
             self.ReadFileHandle.close()
             self.ReadFileHandle = None
     
@@ -669,24 +671,24 @@ class MIfile():
                     (ex: hdr_len, gap_bytes, shape, px_format, endian, ...)
         """
         if (type(meta_data) in [dict, collections.OrderedDict]):
-            logging.debug('Now loading MIfile metadata (dict with ' + str(len(meta_data)) + ' keys)')
+            logger.debug('Now loading MIfile metadata (dict with ' + str(len(meta_data)) + ' keys)')
         else:
-            logging.debug('Now loading MIfile metadata (from filename: ' + str(meta_data) + ')')
+            logger.debug('Now loading MIfile metadata (from filename: ' + str(meta_data) + ')')
         default_settings = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'config', 'config_MIfile.ini')
         if os.path.isfile(default_settings):
             default_settings = [default_settings]
         else:
-            logging.info('MIfile._load_metadata() : Default MI settings file ({0}) not found. Loading metadata with hard-coded defaults'.format(default_settings))
+            logger.info('MIfile._load_metadata() : Default MI settings file ({0}) not found. Loading metadata with hard-coded defaults'.format(default_settings))
             default_settings = []
         self.MetaData = cf.LoadMetadata(meta_data, SectionName='MIfile', DefaultFiles=default_settings)
         if 'MIfile' not in self.MetaData.GetSections():
-            logging.warn('No MIfile section found in MIfile metadata (available sections: ' + str(self.MetaData.GetSections()) + ')')
+            logger.warning('No MIfile section found in MIfile metadata (available sections: ' + str(self.MetaData.GetSections()) + ')')
         else:
-            logging.debug('Now loading MIfile.MetaData from Config object. Available sections: ' + str(self.MetaData.GetSections()))
+            logger.debug('Now loading MIfile.MetaData from Config object. Available sections: ' + str(self.MetaData.GetSections()))
         self.MaxBufferSize = self.MetaData.Get('settings', 'max_buffer_size', 100000000, np.uint64)
         if (self.FileName is None):
             self.FileName = self.MetaData.Get('MIfile', 'filename', None)
-            logging.info('MIfile.FileName updated to ' + str(self.FileName) + ' from metadata')
+            logger.info('MIfile.FileName updated to ' + str(self.FileName) + ' from metadata')
         self.hdrSize = self.MetaData.Get('MIfile', 'hdr_len', 0, np.uint64)
         self.gapBytes = self.MetaData.Get('MIfile', 'gap_bytes', 0, np.uint64)
         self.Shape = self.MetaData.Get('MIfile', 'shape', [0,0,0], np.uint64)
@@ -697,7 +699,7 @@ class MIfile():
         self.PixelFormat = self.MetaData.Get('MIfile', 'px_format', 'B', str)
         self.Endianness = self.MetaData.Get('MIfile', 'endian', '', str)
         if self.Endianness not in ['', '>', '<']:
-            logging.warn('MIfile endianness "' + str(self.Endianness) + '" not recognized: set to default')
+            logger.warning('MIfile endianness "' + str(self.Endianness) + '" not recognized: set to default')
             self.Endianness = ''
         self.PixelDepth = _data_depth[self.PixelFormat]
         self.PixelDataType = _data_types[self.PixelFormat]
@@ -842,7 +844,7 @@ class MIfile():
         z_list = list(range(z0, z1, zs))
         n_times = len(z_list)
         if bin_t > n_times:
-            logging.warning('MIfile.CoarseGrain: selected range ({0} images) is shorter than bin_t={1}. '
+            logger.warning('MIfile.CoarseGrain: selected range ({0} images) is shorter than bin_t={1}. '
                             'bin_t set to {0}'.format(n_times, bin_t))
             bin_t = n_times
         n_T = n_times // bin_t
@@ -852,21 +854,21 @@ class MIfile():
         roi = self.ValidateROI(None if cropROI is None else list(cropROI), replaceNone=True)
         x0, y0, w, h = [int(v) for v in roi]
         if bin_x > w:
-            logging.warning('MIfile.CoarseGrain: ROI width ({0} px) is smaller than bin_x={1}. '
+            logger.warning('MIfile.CoarseGrain: ROI width ({0} px) is smaller than bin_x={1}. '
                             'bin_x set to {0}'.format(w, bin_x))
             bin_x = w
         if bin_y > h:
-            logging.warning('MIfile.CoarseGrain: ROI height ({0} px) is smaller than bin_y={1}. '
+            logger.warning('MIfile.CoarseGrain: ROI height ({0} px) is smaller than bin_y={1}. '
                             'bin_y set to {0}'.format(h, bin_y))
             bin_y = h
         ny, nx = h // bin_y, w // bin_x
         if bin_x != bin_y:
-            logging.warning('MIfile.CoarseGrain: bin_x != bin_y. Metadata px_size refers to the x direction')
+            logger.warning('MIfile.CoarseGrain: bin_x != bin_y. Metadata px_size refers to the x direction')
         row_start, n_rows, col_start, n_cols = y0, ny * bin_y, x0, nx * bin_x
  
         out_dtype = _data_types[px_format]
         size_gb = float(n_T) * ny * nx * np.dtype(out_dtype).itemsize / 1024.0**3
-        logging.debug('MIfile.CoarseGrain: output array [{0},{1},{2}], {3:.2f} GB'.format(n_T, ny, nx, size_gb))
+        logger.debug('MIfile.CoarseGrain: output array [{0},{1},{2}], {3:.2f} GB'.format(n_T, ny, nx, size_gb))
         if size_gb > max_ram_gb:
             raise MemoryError('Coarse-grained array would be {0:.1f} GB > max_ram_gb={1}. '
                               'Increase the binning, or reduce zRange/cropROI'.format(size_gb, max_ram_gb))
@@ -905,7 +907,7 @@ class MIfile():
                         with lock:
                             counter['done'] += 1
                             if counter['done'] % log_every_nbins == 0:
-                                logging.debug('MIfile.CoarseGrain: time bin {0}/{1} done'.format(counter['done'], n_T))
+                                logger.debug('MIfile.CoarseGrain: time bin {0}/{1} done'.format(counter['done'], n_T))
             return bins[0], res
  
         cg = np.full((n_T, ny, nx), np.nan, dtype=out_dtype)
@@ -938,6 +940,6 @@ class MIfile():
  
         out_mi = MIfile(out_path, metadata_filename)
         out_mi.WriteData(cg, closeAfter=True)
-        logging.debug('MIfile.CoarseGrain: coarse-grained MIfile written to ' + str(out_path))
+        logger.debug('MIfile.CoarseGrain: coarse-grained MIfile written to ' + str(out_path))
         return out_mi
  

@@ -1,13 +1,11 @@
 import os
+import logging
 import numpy as np
-import importlib.util
 import matplotlib.pyplot as plt
 from DSH import SharedFunctions as sf   # <-- available on: https://github.com/steaime/DSHpy
 
-if importlib.util.find_spec('cvxpy') is not None:
-    import cvxpy as cp
-else:
-    print('cvxpy not installed. Pseudo-contin inversion will not work.')
+logger = logging.getLogger(__name__)
+
 
 def get_fpath(froot, angle_idx, rep_idx, fname_pre='', fname_ext='.ASC'):
     return os.path.join(froot, fname_pre+str(angle_idx).zfill(4)+'_'+str(rep_idx).zfill(4)+fname_ext)
@@ -48,7 +46,7 @@ def read_file(fpath, skiplines=15, corr_hdr='"Correlation"', count_hdr='"Count R
                     for s in str_split:
                         tmp_row.append(float(s.strip()))
                 except:
-                    print(str_split)
+                    logger.debug('read_file: row not made of numbers, skipped: {0}'.format(str_split))
                     tmp_row = None
             if tmp_row is not None:
                 corr_data.append(tmp_row)
@@ -99,7 +97,7 @@ def merge_results(froot, fname_pre='', fname_ext='.ASC', plot=True):
                 add = True
                 if num_tau > 0:
                     if cur_data['corr'].shape[0] != num_tau:
-                        print('File {0} is corrupted: correlation function has {1} points instead of {2}'.format(get_fpath(aid,i+1), cur_data['corr'].shape[0], num_tau))
+                        logger.warning('File {0} is corrupted: correlation function has {1} points instead of {2}'.format(get_fpath(froot,aid,i+1, fname_pre, fname_ext), cur_data['corr'].shape[0], num_tau))
                         add = False
                 else:
                     num_tau = cur_data['corr'].shape[0]
@@ -148,41 +146,37 @@ def merge_results(froot, fname_pre='', fname_ext='.ASC', plot=True):
 
 def pseudo_contin(res, plot=True):
 
-    if importlib.util.find_spec('cvxpy') is not None:
-        Gamma = np.logspace(-4, 3, 300) # bins for decay rates (units of 1/ms)
-        K = np.exp(-np.outer(res['tau'], Gamma)) # kernel matrix for discretized Laplace transform
-        L = np.diff(np.eye(len(Gamma)), 2, axis=0) # smoothness operator
-        alpha = 1e-2 # regularization parameter
-        x = cp.Variable(len(Gamma), nonneg=True) # optimization variable
+    cp = sf.ImportOptional('cvxpy', 'cvxpy', 'dls', 'DLSfuncs.pseudo_contin()')
+    Gamma = np.logspace(-4, 3, 300) # bins for decay rates (units of 1/ms)
+    K = np.exp(-np.outer(res['tau'], Gamma)) # kernel matrix for discretized Laplace transform
+    L = np.diff(np.eye(len(Gamma)), 2, axis=0) # smoothness operator
+    alpha = 1e-2 # regularization parameter
+    x = cp.Variable(len(Gamma), nonneg=True) # optimization variable
 
-        Gamma_distr = []
-        for i in range(len(res['avg_corr'])):
-            objective = cp.Minimize(
-                cp.sum_squares(K @ x - res['avg_corr'][i])
-                + alpha * cp.sum_squares(L @ x)
-            )
+    Gamma_distr = []
+    for i in range(len(res['avg_corr'])):
+        objective = cp.Minimize(
+            cp.sum_squares(K @ x - res['avg_corr'][i])
+            + alpha * cp.sum_squares(L @ x)
+        )
 
-            problem = cp.Problem(objective)
-            problem.solve()
-            Gamma_distr.append(x.value)
+        problem = cp.Problem(objective)
+        problem.solve()
+        Gamma_distr.append(x.value)
 
-        if plot:
-            fig, ax = plt.subplots(figsize=(10,6), ncols=2)
-            fig.suptitle("CONTIN-like inversion")
-            for i in range(len(Gamma_distr)):
-                ax[0].loglog(Gamma, Gamma_distr[i], label='{0:.1f}'.format(res['q'][i]))
-                ax[1].loglog(Gamma/res['q'][i]**2, Gamma_distr[i], label='{0:.1f}'.format(res['q'][i]))
-            ax[0].set_xlabel(r"Decay rate $\Gamma[ms^{-1}]$ ")
-            ax[0].set_ylabel("Amplitude")
-            ax[1].set_xlabel(r"$\Gamma/q^2 [\mu m^2/ms]$")
-            ax[0].legend()
-            for cax in ax:
-                cax.set_ylim([1e-3, 1])
-            ax[1].set_xlim([1e-6, 1])
-            fig.tight_layout()
+    if plot:
+        fig, ax = plt.subplots(figsize=(10,6), ncols=2)
+        fig.suptitle("CONTIN-like inversion")
+        for i in range(len(Gamma_distr)):
+            ax[0].loglog(Gamma, Gamma_distr[i], label='{0:.1f}'.format(res['q'][i]))
+            ax[1].loglog(Gamma/res['q'][i]**2, Gamma_distr[i], label='{0:.1f}'.format(res['q'][i]))
+        ax[0].set_xlabel(r"Decay rate $\Gamma[ms^{-1}]$ ")
+        ax[0].set_ylabel("Amplitude")
+        ax[1].set_xlabel(r"$\Gamma/q^2 [\mu m^2/ms]$")
+        ax[0].legend()
+        for cax in ax:
+            cax.set_ylim([1e-3, 1])
+        ax[1].set_xlim([1e-6, 1])
+        fig.tight_layout()
 
-        return Gamma_distr
-    
-    else:
-
-        raise ImportError("cvxpy is not installed. Pseudo-contin inversion cannot be performed.")
+    return Gamma_distr

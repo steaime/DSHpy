@@ -10,7 +10,40 @@ import collections
 import collections.abc
 import ast
 import warnings
+import importlib
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+
+def ImportOptional(module, package, extra, feature):
+    """Imports an optional dependency, with an informative error if it is not installed
+
+    Optional packages are imported only by the functions that need them, so that
+    the rest of DSH works (and imports silently) without them.
+
+    Parameters
+    ----------
+    module :  str, module to import (e.g. 'skimage.transform')
+    package : str, name of the package to install with pip (e.g. 'scikit-image')
+    extra :   str, the optional dependency group of DSH that installs it (e.g. 'postproc'),
+              see [project.optional-dependencies] in pyproject.toml
+    feature : str, what needs the package (e.g. 'VelMaps.RefineMC()'), for the error message
+
+    Returns
+    -------
+    the imported module
+
+    Raises
+    ------
+    ImportError if the module cannot be imported
+    """
+    try:
+        return importlib.import_module(module)
+    except ImportError as err:
+        raise ImportError('{0} needs the optional package {1}, which is not installed. '
+                          'Install it with: pip install {1} (or install DSH with the "{2}" extra, '
+                          'pip install "DSH[{2}]")'.format(feature, package, extra)) from err
 
 
 class IntegerOverflowWarning(RuntimeWarning):
@@ -336,7 +369,7 @@ def CheckCreateFolder(folderPath):
         return True
     else:
         os.makedirs(folderPath)
-        print("Created folder: {0}".format(folderPath))
+        logger.info("Created folder: {0}".format(folderPath))
         return False
     
 def IsIterable(var):
@@ -517,7 +550,7 @@ def LogWrite(strOut, fLog=None, logLevel=None, lock=None, flushAfter=True, silen
             fLog.flush()
         LockRelease(lock)
     if logLevel is not None:
-        logging.log(logLevel, strOut)
+        logger.log(logLevel, strOut)
     LockPrint(strOut, lock, silent)
 
 def TimeStr(fmt="%H:%M:%S"):
@@ -568,7 +601,7 @@ def CountFileColumns(fpath, delimiter=None, singlerow=True, row_index=0):
                     break
         num_cols = len(line.split(delimiter))
         if i != row_index and row_index > 0:
-            logging.warn('DSH.SharedFunctions.CountFileColumns WARNING: row index {0} not found in file {1} ({2} lines). Counting {3} columns in last line.'.format(row_index, fpath, i+1, num_cols))
+            logger.warning('DSH.SharedFunctions.CountFileColumns WARNING: row index {0} not found in file {1} ({2} lines). Counting {3} columns in last line.'.format(row_index, fpath, i+1, num_cols))
         return num_cols
     else:
         return np.loadtxt(fpath, delimiter=delimiter, ndmin=2).shape[1]
@@ -652,7 +685,7 @@ def ValidateAverageInterval(avg_interval, num_datapoints):
                 int_bounds = [avg_interval]
             for i in range(len(int_bounds)):
                 if int_bounds[i][1] <= int_bounds[i][0]:
-                    logging.warning('ROIproc.ValidateAverageInterval(): bounds for interval must be strictly ascending. Empty interval generated.')
+                    logger.warning('ROIproc.ValidateAverageInterval(): bounds for interval must be strictly ascending. Empty interval generated.')
                     int_bounds[i][1] = int_bounds[i][0]
         else:
             int_bounds = [[0, num_datapoints]]
@@ -663,7 +696,7 @@ def ValidateAverageInterval(avg_interval, num_datapoints):
             int_bounds = []
             for i in range(int(math.ceil(num_datapoints*1.0/avg_interval))):
                 if i*avg_interval>=num_datapoints:
-                    logging.warning('SharedFunctions.ValidateAverageInterval inconsistency: interval {0}/{1} of size {2} exceeds series length {3}'.format(i, int(math.ceil(num_datapoints*1.0/avg_interval)), avg_interval, num_datapoints))
+                    logger.warning('SharedFunctions.ValidateAverageInterval inconsistency: interval {0}/{1} of size {2} exceeds series length {3}'.format(i, int(math.ceil(num_datapoints*1.0/avg_interval)), avg_interval, num_datapoints))
                 else:
                     int_bounds.append([i*avg_interval, min((i+1)*avg_interval, num_datapoints)])
     
@@ -671,7 +704,7 @@ def ValidateAverageInterval(avg_interval, num_datapoints):
         int_bounds[i][0] = min(int_bounds[i][0], num_datapoints)
         int_bounds[i][1] = min(int_bounds[i][1], num_datapoints)
         if int_bounds[i][0] >= int_bounds[i][1]:
-            logging.warning('SharedFunctions.ValidateAverageInterval WARNING: inconsistent {0}-th interval {1} with {2} datapoints'.format(i, int_bounds[i], num_datapoints))
+            logger.warning('SharedFunctions.ValidateAverageInterval WARNING: inconsistent {0}-th interval {1} with {2} datapoints'.format(i, int_bounds[i], num_datapoints))
         if len(int_bounds[i]) < 3:
             int_bounds[i].append(1)
     return int_bounds
@@ -722,7 +755,7 @@ def FindLags(series, lags_index, refs_index=None, subset_intervals=None, toleran
             alllags.append([])
     unique_laglist = []
     if verbose:
-        logging.debug('SharedFunctions.FindLags(): processing lags in time series ({0} time points, {1} reference times), specialized to {2} time windows: {3}'.format(len(series), len(refs_index), len(subset_intervals), subset_intervals))
+        logger.debug('SharedFunctions.FindLags(): processing lags in time series ({0} time points, {1} reference times), specialized to {2} time windows: {3}'.format(len(series), len(refs_index), len(subset_intervals), subset_intervals))
     for tavgidx in range(len(subset_intervals)):
         cur_uniquelist = np.unique([alllags[i][j] for i in range(len(lags_index)) 
                                     for j in range(subset_intervals[tavgidx][0], min(subset_intervals[tavgidx][1], len(alllags[i])), subset_intervals[tavgidx][2])])

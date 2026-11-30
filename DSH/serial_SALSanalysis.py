@@ -4,6 +4,8 @@ import shutil
 import logging
 from DSH import SALS as LS
 
+logger = logging.getLogger(__name__)
+
 
 def main():
     """Command-line entry point (installed as `dsh-sals`).
@@ -13,7 +15,7 @@ def main():
     and copied to the output folder when the analysis ends.
     Returns 0 on success, 1 if the configuration file is missing.
     """
-    logger = logging.getLogger()
+    root = logging.getLogger()
     log_fname = 'serial_SALS.log'
     for i in range(10000):
         if os.path.isfile(log_fname):
@@ -23,9 +25,9 @@ def main():
     fhandler = logging.FileHandler(filename=log_fname, mode='w')
     formatter = logging.Formatter('%(asctime)s - %(name)s | %(levelname)s : %(message)s')
     fhandler.setFormatter(formatter)
-    logger.addHandler(fhandler)
-    previous_level = logger.level
-    logger.setLevel(logging.DEBUG)
+    root.addHandler(fhandler)
+    previous_level = root.level
+    root.setLevel(logging.DEBUG)
 
     try:
         ConfigFile = None
@@ -41,24 +43,24 @@ def main():
 
         if "--debug" in sys.argv:
             debugMode = True
-            logging.info('Debug mode activated from command line')
+            logger.info('Debug mode activated from command line')
         else:
             debugMode = False
 
         if ConfigFile is not None:
-            logging.info('Loading analysis parameters from file ' + str(ConfigFile))
+            logger.info('Loading analysis parameters from file ' + str(ConfigFile))
             SALS_analyzer = LS.LoadFromConfig(ConfigFile, outputSubfolder=None, debugMode=debugMode)
-            logging.info('Analysis ended')
+            logger.info('Analysis ended')
             shutil.copyfile(log_fname, os.path.join(SALS_analyzer.LastSaveFolder, log_fname))
             return 0
         else:
-            logging.error(strerr)
+            logger.error(strerr)
             print(strerr)
             return 1
     finally:
-        logger.removeHandler(fhandler)
+        root.removeHandler(fhandler)
         fhandler.close()
-        logger.setLevel(previous_level)
+        root.setLevel(previous_level)
 
 
 if __name__ == '__main__':

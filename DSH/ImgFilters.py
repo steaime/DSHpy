@@ -58,6 +58,8 @@ from DSH import Config as cf
 from DSH import MIfile as MI
 from DSH import SharedFunctions as sf
 
+logger = logging.getLogger(__name__)
+
 
 _valid_modes = ['full', 'fluct']
 
@@ -171,10 +173,10 @@ def _SpeckleSpectrum(hp_image, valid, sigma_hp, max_size=512, fit_range=6.0, fit
     if len(q_prof) >= fit_order + 2:
         lowq_fit = np.polyfit(q_prof, P_prof, fit_order, w=np.sqrt(counts[use]))[::-1]
     else:
-        logging.warning('ImgFilters: image too small to fit the speckle spectrum at small wavevectors: constant extrapolation used')
+        logger.warning('ImgFilters: image too small to fit the speckle spectrum at small wavevectors: constant extrapolation used')
         lowq_fit = np.array([np.mean(P_prof) if len(P_prof) > 0 else np.mean(PSD[high_q])])
     if lowq_fit[0] <= 0:
-        logging.warning('ImgFilters: negative extrapolated speckle spectrum at q=0: constant extrapolation used')
+        logger.warning('ImgFilters: negative extrapolated speckle spectrum at q=0: constant extrapolation used')
         lowq_fit = np.array([np.mean(P_prof)])
     PSD[~high_q] = np.polyval(lowq_fit[::-1], q[~high_q])
     return PSD, qy, qx, [float(v) for v in lowq_fit]
@@ -340,7 +342,7 @@ def RemoveEnvelope(image, envelope, ref_envelope=None, mask=None, dark=None, min
     if mask is not None:
         valid &= mask
     if not np.any(valid):
-        logging.warning('ImgFilters.RemoveEnvelope: no valid envelope pixel. Image returned unchanged')
+        logger.warning('ImgFilters.RemoveEnvelope: no valid envelope pixel. Image returned unchanged')
         return res
     avg_env = np.mean(envelope[valid])
     if ref_envelope is None:
@@ -448,7 +450,7 @@ def _ValidateAveraging(avg_halfwidth, avg_sigma, ImgSource, img_num, sigma, mask
     avg_halfwidth = _CheckAvgHalfwidth(avg_halfwidth)
     avg_sigma = _CheckAvgSigma(avg_sigma)
     if avg_halfwidth >= img_num:
-        logging.warning('ImgFilters: avg_halfwidth ({0}) not smaller than the number of images ({1}): reduced to {2}'.format(avg_halfwidth, img_num, img_num-1))
+        logger.warning('ImgFilters: avg_halfwidth ({0}) not smaller than the number of images ({1}): reduced to {2}'.format(avg_halfwidth, img_num, img_num-1))
         avg_halfwidth = img_num - 1
     return avg_halfwidth, avg_sigma
 
@@ -533,17 +535,17 @@ def EstimateAveragingWindow(ImgSource, sigma, avg_halfwidth='auto', avg_sigma=No
         calib_zRange = [0, min(img_num, 3*(2*max_halfwidth+1))]
     calib_zRange = sf.ValidateRange(list(calib_zRange), img_num, MinVal=0)
     if calib_zRange[2] != 1:
-        logging.warning('ImgFilters.EstimateAveragingWindow: step of calib_zRange ({0}) ignored: consecutive images are needed'.format(calib_zRange[2]))
+        logger.warning('ImgFilters.EstimateAveragingWindow: step of calib_zRange ({0}) ignored: consecutive images are needed'.format(calib_zRange[2]))
     idx_list = list(range(int(calib_zRange[0]), min(int(calib_zRange[1]), img_num)))
     num_cal = len(idx_list)
     # lags up to 2*max_halfwidth are needed, each one averaged on at least half of the calibration images
     max_allowed = max(0, (num_cal // 2 - 1) // 2)
     if max_halfwidth > max_allowed:
-        logging.warning('ImgFilters.EstimateAveragingWindow: calibration range contains {0} images, half width reduced from {1} to {2}'.format(num_cal, max_halfwidth, max_allowed))
+        logger.warning('ImgFilters.EstimateAveragingWindow: calibration range contains {0} images, half width reduced from {1} to {2}'.format(num_cal, max_halfwidth, max_allowed))
         max_halfwidth = max_allowed
     if max_halfwidth < 1:
         if auto_halfwidth or avg_halfwidth > 0:
-            logging.warning('ImgFilters.EstimateAveragingWindow: not enough images for the calibration. avg_halfwidth=0 returned')
+            logger.warning('ImgFilters.EstimateAveragingWindow: not enough images for the calibration. avg_halfwidth=0 returned')
         res = (0, None if auto_sigma else avg_sigma)
         if return_details:
             return res + ({'halfwidths':np.array([0]), 'avg_sigmas':np.array([np.inf]), 'error':np.array([[np.nan]]), 'lags':np.array([0]),
@@ -556,7 +558,7 @@ def EstimateAveragingWindow(ImgSource, sigma, avg_halfwidth='auto', avg_sigma=No
     if mask is not None:
         stat_mask &= mask
     if np.count_nonzero(stat_mask) < 100:
-        logging.warning('ImgFilters.EstimateAveragingWindow: few pixels far from edges and masked regions: statistics extended to pixels closer to edges')
+        logger.warning('ImgFilters.EstimateAveragingWindow: few pixels far from edges and masked regions: statistics extended to pixels closer to edges')
         stat_mask = norm_weights >= 0.5 * np.max(norm_weights)
         if mask is not None:
             stat_mask &= mask
@@ -569,7 +571,7 @@ def EstimateAveragingWindow(ImgSource, sigma, avg_halfwidth='auto', avg_sigma=No
         if len(cur_sel) > max_px:
             cur_sel = cur_sel[::int(np.ceil(len(cur_sel) / max_px))]
         sel_px.append(cur_sel)
-    logging.debug('ImgFilters.EstimateAveragingWindow: calibration on {0} images ({1}), max_halfwidth={2}, {3} pixels for envelopes, {4} for band-passed speckles'.format(num_cal, calib_zRange, max_halfwidth, len(sel_px[0]), len(sel_px[1])))
+    logger.debug('ImgFilters.EstimateAveragingWindow: calibration on {0} images ({1}), max_halfwidth={2}, {3} pixels for envelopes, {4} for band-passed speckles'.format(num_cal, calib_zRange, max_halfwidth, len(sel_px[0]), len(sel_px[1])))
 
     log_env = np.empty((num_cal, len(sel_px[0])), dtype=np.float32)
     band = np.empty((num_cal, len(sel_px[1])), dtype=np.float32)
@@ -608,7 +610,7 @@ def EstimateAveragingWindow(ImgSource, sigma, avg_halfwidth='auto', avg_sigma=No
     avg_sigma = sigma_list[int(np.argmin(error[sel]))]
     if avg_halfwidth == 0 and auto_sigma:
         avg_sigma = None
-    logging.info('ImgFilters.EstimateAveragingWindow: single-image envelope noise {0:.2e} (rms), noise correlation at lag 1: {1:.3f}, '
+    logger.info('ImgFilters.EstimateAveragingWindow: single-image envelope noise {0:.2e} (rms), noise correlation at lag 1: {1:.3f}, '
                  'structure function at lag 1: {2:.2e}. Optimal window: avg_halfwidth={3}, {4} weights (envelope error reduced by a factor {5:.2f})'.format(
                      np.sqrt(noise_var), noise_corr[1], struct_func[1], avg_halfwidth,
                      'constant' if avg_sigma is None else 'Gaussian (avg_sigma={0:.2f})'.format(avg_sigma), noise_var/best_error[sel]))
@@ -718,7 +720,7 @@ def EnvelopeDiagnostics(image, sigma=None, mask=None, dark=None, block_size=None
     res['envelope_angle'] = float(np.degrees(np.arctan2(qy[peak], qx[peak])))
     res['suggested_sigma'] = res['envelope_wavelength'] / 15.0
     if res['suggested_sigma'] < 2 * res['speckle_size']:
-        logging.warning('ImgFilters.EnvelopeDiagnostics: suggested sigma ({0:.1f} px) is smaller than 2 speckle sizes ({1:.1f} px): '
+        logger.warning('ImgFilters.EnvelopeDiagnostics: suggested sigma ({0:.1f} px) is smaller than 2 speckle sizes ({1:.1f} px): '
                         'envelope and speckles are not well separated'.format(res['suggested_sigma'], 2*res['speckle_size']))
 
     # Multiplicative hypothesis: block std vs block mean
@@ -739,10 +741,10 @@ def EnvelopeDiagnostics(image, sigma=None, mask=None, dark=None, block_size=None
         res['additive_offset'] = -res['intercept'] / res['slope'] if res['slope'] > 0 else np.nan
         res['local_contrast'] = np.percentile(res['block_std'] / res['block_mean'], [10, 50, 90])
     else:
-        logging.warning('ImgFilters.EnvelopeDiagnostics: less than 3 valid blocks of {0}x{0} px: multiplicative test skipped'.format(block_size))
+        logger.warning('ImgFilters.EnvelopeDiagnostics: less than 3 valid blocks of {0}x{0} px: multiplicative test skipped'.format(block_size))
         res['slope'], res['intercept'], res['corr_coeff'], res['additive_offset'] = np.nan, np.nan, np.nan, np.nan
         res['local_contrast'] = np.full(3, np.nan)
-    logging.info('ImgFilters.EnvelopeDiagnostics: contrast {0:.3f}, speckle size {1:.2f} px; std = {2:.3f}*mean + {3:.3g} (correlation {4:.3f}); '
+    logger.info('ImgFilters.EnvelopeDiagnostics: contrast {0:.3f}, speckle size {1:.2f} px; std = {2:.3f}*mean + {3:.3g} (correlation {4:.3f}); '
                  'envelope rms {5:.3f}, wavelength {6:.1f} px; suggested sigma {7:.1f} px'.format(res['contrast'], res['speckle_size'],
                  res['slope'], res['intercept'], res['corr_coeff'], res['envelope_rms'], res['envelope_wavelength'], res['suggested_sigma']))
     return res
@@ -893,7 +895,7 @@ def RemoveEnvelopeMI(MIin, out_filename, sigma, avg_halfwidth=0, avg_sigma=None,
             env_config.Set('MIfile', 'filename', envelope_filename)
         env_mi = MI.MIfile(envelope_filename, env_config.ToDict(section='MIfile'))
 
-    logging.info('ImgFilters.RemoveEnvelopeMI: correcting {0} images of {1} (sigma={2}, avg_halfwidth={3}, avg_sigma={4}, mode={5}). Output: {6}'.format(
+    logger.info('ImgFilters.RemoveEnvelopeMI: correcting {0} images of {1} (sigma={2}, avg_halfwidth={3}, avg_sigma={4}, mode={5}). Output: {6}'.format(
                  img_num, in_filename, sigma, avg_halfwidth, avg_sigma, mode, out_filename))
     tavg_env = None
     if mode == 'fluct':
@@ -917,13 +919,13 @@ def RemoveEnvelopeMI(MIin, out_filename, sigma, avg_halfwidth=0, avg_sigma=None,
                 env = MI.CoarseGrainFrame(env, envelope_bin)
             env_mi.WriteData(env.astype(np.float32), closeAfter=False)
         if log_every > 0 and (img_idx+1) % log_every == 0:
-            logging.info('ImgFilters.RemoveEnvelopeMI: {0}/{1} images processed'.format(img_idx+1, img_num))
+            logger.info('ImgFilters.RemoveEnvelopeMI: {0}/{1} images processed'.format(img_idx+1, img_num))
     out_mi.Close()
     if save_envelope:
         env_mi.Close()
 
     if num_clipped[0] + num_clipped[1] > 0:
-        logging.warning('ImgFilters.RemoveEnvelopeMI: {0} corrected pixel values below {1} and {2} above {3} were clipped '
+        logger.warning('ImgFilters.RemoveEnvelopeMI: {0} corrected pixel values below {1} and {2} above {3} were clipped '
                         '({4:.2e} of all pixels). Consider a pixel format with a larger range'.format(num_clipped[0], dtype_range[0],
                         num_clipped[1], dtype_range[1], (num_clipped[0] + num_clipped[1]) / (float(img_num) * np.prod(img_shape))))
     corr_params['clipped_low'] = num_clipped[0]

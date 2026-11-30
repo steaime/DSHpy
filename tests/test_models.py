@@ -1,11 +1,12 @@
 """Tests for analytical models: VelMaps correlation models, SALS q-conversion,
-stretched-exponential fits and polar profiles in PostProcFunctions."""
+stretched-exponential fits (CorrDecay) and polar profiles (PostProcFunctions)."""
 import numpy as np
 import pytest
 
 from DSH import VelMaps as VM
 from DSH import SALS
 from DSH import PostProcFunctions as PPF
+from DSH import CorrDecay
 from DSH import SharedFunctions as sf
 
 
@@ -76,20 +77,27 @@ def test_r_to_theta_refractive_index():
 
 # ---------------------------------------------------------------- stretched exponential
 
+def test_corr_decay_functions_still_in_postproc():
+    """They were moved from PostProcFunctions to CorrDecay: old code must keep working."""
+    for name in ['stretched_exp', 'coarse_grain_to_raw', 'fit_stretched_exponential',
+                 'make_diagnostic_plots', 'correlation_decay_analysis']:
+        assert getattr(PPF, name) is getattr(CorrDecay, name)
+
+
 def test_stretched_exp_values():
-    assert PPF.stretched_exp(0, 1.0, 1.0) == pytest.approx(1.0)
-    assert PPF.stretched_exp(2.0, 2.0, 1.5) == pytest.approx(np.exp(-1))
-    assert PPF.stretched_exp(1e6, 1.0, 1.0, B=0.1, A=0.9) == pytest.approx(0.1)
+    assert CorrDecay.stretched_exp(0, 1.0, 1.0) == pytest.approx(1.0)
+    assert CorrDecay.stretched_exp(2.0, 2.0, 1.5) == pytest.approx(np.exp(-1))
+    assert CorrDecay.stretched_exp(1e6, 1.0, 1.0, B=0.1, A=0.9) == pytest.approx(0.1)
 
 
 def test_fit_stretched_exponential_recovers_parameters(rng):
     tau = np.logspace(-2, 1.5, 30)
     rel_time = np.array([[0.3, 1.0], [2.0, 5.0]])     # (ny, nx) map
     p = np.array([[1.0, 1.5], [0.9, 1.8]])
-    curves = PPF.stretched_exp(tau[:, None, None], rel_time, p)
+    curves = CorrDecay.stretched_exp(tau[:, None, None], rel_time, p)
     curves = curves + rng.normal(0, 1e-3, curves.shape)
     cmap4d = curves[:, None, :, :]                      # [n_tau, n_T=1, ny, nx]
-    maps = PPF.fit_stretched_exponential(cmap4d, tau, verbose=False)
+    maps = CorrDecay.fit_stretched_exponential(cmap4d, tau, verbose=False)
     np.testing.assert_allclose(maps['rel_time'][0], rel_time, rtol=0.03)
     np.testing.assert_allclose(maps['p'][0], p, rtol=0.03)
     assert np.all(maps['msr'][0] < 1e-5)
@@ -99,8 +107,8 @@ def test_fit_stretched_exponential_recovers_parameters(rng):
 
 def test_fit_stretched_exponential_with_baseline(rng):
     tau = np.logspace(-2, 2, 40)
-    y = PPF.stretched_exp(tau, 1.0, 1.2, B=0.1, A=1.0)
-    maps = PPF.fit_stretched_exponential(y[:, None, None, None], tau, fit_B=True, verbose=False)
+    y = CorrDecay.stretched_exp(tau, 1.0, 1.2, B=0.1, A=1.0)
+    maps = CorrDecay.fit_stretched_exponential(y[:, None, None, None], tau, fit_B=True, verbose=False)
     assert maps['B'][0, 0, 0] == pytest.approx(0.1, abs=5e-3)
     assert maps['rel_time'][0, 0, 0] == pytest.approx(1.0, rel=0.02)
 
@@ -109,7 +117,7 @@ def test_fit_skips_curves_with_too_few_points():
     tau = np.array([0.1, 1.0, 10.0])
     cmap4d = np.full((3, 1, 1, 1), np.nan)
     cmap4d[0] = 0.9
-    maps = PPF.fit_stretched_exponential(cmap4d, tau, verbose=False)
+    maps = CorrDecay.fit_stretched_exponential(cmap4d, tau, verbose=False)
     assert np.isnan(maps['rel_time'][0, 0, 0])
 
 
