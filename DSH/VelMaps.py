@@ -751,7 +751,10 @@ class VelMaps():
                     else:
                         slope, intercept, _, _, std_err = stats.linregress(cur_dt, cur_dr)
                 elif method=='lstsq':
-                    slope, residuals, _, _ = np.linalg.lstsq(cur_dt[:,np.newaxis], cur_dr, rcond=None)
+                    # lstsq returns the slope as a 1-element array: assigning it to vel[pidx,tidx]
+                    # was deprecated in NumPy 1.25, and fails with recent versions (e.g. 2.5)
+                    coeffs, residuals, _, _ = np.linalg.lstsq(cur_dt[:,np.newaxis], cur_dr, rcond=None)
+                    slope = coeffs[0]
                     intercept = 0
                     if len(residuals) > 0:
                         std_err = residuals[0]
