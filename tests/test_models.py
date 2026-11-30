@@ -1,11 +1,12 @@
 """Tests for analytical models: VelMaps correlation models, SALS q-conversion,
-stretched-exponential fits in PostProcFunctions."""
+stretched-exponential fits and polar profiles in PostProcFunctions."""
 import numpy as np
 import pytest
 
 from DSH import VelMaps as VM
 from DSH import SALS
 from DSH import PostProcFunctions as PPF
+from DSH import SharedFunctions as sf
 
 
 # ---------------------------------------------------------------- VelMaps
@@ -110,3 +111,33 @@ def test_fit_skips_curves_with_too_few_points():
     cmap4d[0] = 0.9
     maps = PPF.fit_stretched_exponential(cmap4d, tau, verbose=False)
     assert np.isnan(maps['rel_time'][0, 0, 0])
+
+
+# ---------------------------------------------------------------- polar profiles
+# Regression: these functions called GenerateGrid2D, renamed SharedFunctions.PixelCoordGrid
+# in 2023, and failed with NameError / AttributeError. Test images are built on the same grid.
+
+def test_probe_location_without_coords():
+    matrix = np.arange(12 * 15, dtype=float).reshape(12, 15)
+    x, y = sf.PixelCoordGrid(matrix.shape)
+    i, j = 7, 4
+    assert PPF.ProbeLocation2D((x[i, j], y[i, j]), matrix) == matrix[i, j]
+
+
+def test_radial_average_of_angle_map():
+    shape, center = (61, 81), [40, 30]
+    _, theta = sf.PixelCoordGrid(shape, center=center, coords='polar')
+    angles, prof = PPF.radialAverage(theta, nbins=8, center=center, r_range=[5, 25], returnangles=True)
+    np.testing.assert_allclose(prof, angles, atol=0.05)
+
+
+def test_find_azimuthal_extrema_of_rotated_pattern():
+    shape, center, theta0 = (81, 81), [40, 40], 0.4
+    _, theta = sf.PixelCoordGrid(shape, center=center, coords='polar')
+    arr = np.cos(theta - theta0)  # maximum at theta0
+    ext_pos, ext_val, res_r, quad_id = PPF.FindAzimuthalExtrema(arr, center=center, search_start=[0.2],
+                                                                 extrema_ismin=False, r_step=5)
+    valid = np.isfinite(ext_pos[:, 0])
+    assert valid.sum() >= 3
+    np.testing.assert_allclose(ext_pos[valid, 0], theta0, atol=0.05)
+    assert quad_id.shape == arr.shape

@@ -1,0 +1,101 @@
+name: tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly run, to catch new releases of numpy, scipy, ... that break DSHpy
+    - cron: "0 5 * * 1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: ruff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ruff
+      # Files and rules are set in [tool.ruff] of pyproject.toml
+      - run: ruff check --output-format=github
+
+  test:
+    name: ${{ matrix.os }} / py${{ matrix.python }} / ${{ matrix.deps }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        deps: [latest]
+        include:
+          - os: macos-latest
+            python: "3.12"
+            deps: latest
+          # Lowest versions of numpy, scipy and matplotlib declared in pyproject.toml
+          - os: ubuntu-latest
+            python: "3.9"
+            deps: oldest
+          # All optional dependencies, with a coverage report
+          - os: ubuntu-latest
+            python: "3.12"
+            deps: all
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      # Not editable: the tests run on the package as users install it
+      - name: Install DSHpy
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          case "${{ matrix.deps }}" in
+            oldest) python -m pip install ".[test]" "numpy==1.19.5" "scipy==1.5.4" "matplotlib==3.3.4" ;;
+            all)    python -m pip install ".[all,test]" pytest-cov ;;
+            *)      python -m pip install ".[test]" ;;
+          esac
+      - name: Show versions
+        shell: bash
+        # Run outside the repository, to show the installed DSH
+        working-directory: ${{ runner.temp }}
+        run: >
+          python -c "import sys, numpy, scipy, matplotlib, DSH;
+          print(sys.version);
+          print('numpy', numpy.__version__, '| scipy', scipy.__version__, '| matplotlib', matplotlib.__version__);
+          print('DSH', DSH.__version__, 'from', DSH.__file__)"
+      # `pytest` rather than `python -m pytest`, which would import DSH from the repository folder
+      - name: Run tests
+        shell: bash
+        run: |
+          if [ "${{ matrix.deps }}" = "all" ]; then
+            pytest --cov=DSH --cov-report=term
+          else
+            pytest
+          fi
+
+  build:
+    name: build sdist and wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install build twine
+      - run: python -m build
+      - run: python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/

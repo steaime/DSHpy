@@ -2,19 +2,18 @@
 
 All test data are generated synthetically (in a pytest temporary folder),
 so the suite does not depend on any experimental dataset.
+
+The tests import the installed DSH package (`pip install -e ".[test]"` for
+development; CI installs it without -e, to test the package as users get it).
 """
 import os
-import sys
 
 import numpy as np
 import pytest
 
-# Make the in-repo DSH package importable without installing it
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if REPO_ROOT not in sys.path:
-    sys.path.insert(0, REPO_ROOT)
+from DSH import MIfile as MI
 
-from DSH import MIfile as MI  # noqa: E402
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def make_speckle(shape, speckle_px=3.0, rng=None):
