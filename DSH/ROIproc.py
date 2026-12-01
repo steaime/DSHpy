@@ -1144,7 +1144,7 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
     logger.info('ROIproc object loaded!')
         
     if runAnalysis:
-        ROI_proc.RunFromConfig(config, AnalysisSection='Analysis', OutputSubfolder=outputSubfolder)
+        ROI_proc.RunFromConfig(config, AnalysisSection='Analysis', OutputSubfolder=outputSubfolder, folder_root=folder_root)
             
     return ROI_proc
 
@@ -1196,6 +1196,8 @@ class ROIproc():
             self.imgTimes = np.arange(0, self.MIinput.ImageNumber() * 1./self.MIinput.GetFPS(), 1./self.MIinput.GetFPS())
             logger.debug('{0} image times automatically generated from MI metadata (fps={1}Hz)'.format(len(self.imgTimes), self.MIinput.GetFPS()))
         else:
+            # a list (e.g. ImgTimes.values of a configuration file) would fail later (imgTimes.reshape)
+            imgTimes = np.asarray(imgTimes, dtype=float)
             if (len(imgTimes) < self.MIinput.ImageNumber()):
                 raise ValueError('Image times ({0}) should at least be as many as the image number ({1}).'.format(len(imgTimes), self.MIinput.ImageNumber()))
             elif (len(imgTimes) > self.MIinput.ImageNumber()):
@@ -2436,7 +2438,7 @@ class ROIproc():
         my_params['MIfile']['filename'] = self.MIinput.GetFilename(absPath=True)
         cf.ExportDict(my_params, ini_fpath)
     
-    def RunFromConfig(self, ConfigParams, AnalysisSection='Analysis', OutputSubfolder='reproc', export_configparams=None):
+    def RunFromConfig(self, ConfigParams, AnalysisSection='Analysis', OutputSubfolder='reproc', export_configparams=None, folder_root=None):
         """Runs an analysis using parameters from a configuration file or a Config object
         
         Parameters
@@ -2458,10 +2460,16 @@ class ROIproc():
                            If None, the out_folder parameter will be used as output folder
                            otherwise, data will be saved in a subfolder of the specified output folder
         export_configparams : None or dict with additional configuration parameters to be exported to the output configuration file
-                           
+        folder_root      : None or str, folder relative paths (e.g. out_folder) refer to.
+                           If None: General.folder from the configuration if present, otherwise
+                           the folder of the configuration file (as in LoadFromConfig)
+
         """
         config = cf.LoadConfig(ConfigParams)
-        folder_root = config.Get('General', 'folder', None, str)
+        if folder_root is None:
+            folder_root = config.Get('General', 'folder', None, str)
+        if folder_root is None and isinstance(ConfigParams, str):
+            folder_root = sf.GetFolderFromCompletePath(ConfigParams)
         
         if config.HasSection(AnalysisSection):
 
@@ -2497,7 +2505,7 @@ class ROIproc():
                                export_configparams=export_configparams, g2m1_averageN=g2m1_averageN, g2m1_reterr=g2m1_reterr)
                 logger.info('DLS analysis run and saved to folder {0}'.format(new_out_folder))
 
-            if an_type=='SLS':
+            elif an_type=='SLS':
                 out_folder = sf.GetAbsolutePath(config.Get(AnalysisSection, 'out_folder', '', str), root_path=folder_root)
                 no_buffer = config.Get(AnalysisSection, 'no_buffer', False, bool)
                 if OutputSubfolder is None:

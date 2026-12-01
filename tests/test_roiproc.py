@@ -1,8 +1,13 @@
-"""Tests for DSH.ROIproc: masks, ROI averages and drift (cross-correlation peak) detection."""
+"""Tests for DSH.ROIproc: masks, ROI averages and drift (cross-correlation peak) detection;
+analyses run from configuration files."""
+import logging
+import os
+
 import numpy as np
 import pytest
 
 from DSH import Config
+from DSH import MIfile as MI
 from DSH import ROIproc as RP
 from DSH import SALS
 from DSH import SharedFunctions as sf
@@ -145,3 +150,32 @@ def test_subpixel_peak_paraboloid():
     xp, yp, h = RP.FindSubpixelPeak(m, Method='paraboloid')
     assert xp == pytest.approx(x0, abs=1e-6)
     assert yp == pytest.approx(y0, abs=1e-6)
+
+
+def test_run_from_handwritten_config(tmp_path, monkeypatch, caplog, speckle_stack):
+    """Regression: relative paths of a configuration file are relative to its folder, but
+    RunFromConfig() resolved out_folder from the working folder; a DLS analysis also logged
+    'unknown analysis type'; and image times given as a list (ImgTimes.values) crashed."""
+    data, cfg_dir = tmp_path / 'data', tmp_path / 'data' / 'config'
+    cfg_dir.mkdir(parents=True)
+    images = (speckle_stack(n_img=5, shape=(32, 40)) * 50).clip(0, 255).astype(np.uint8)
+    MI.MIfile(str(data / 'images.dat'), {'hdr_len': 0, 'shape': list(images.shape), 'px_format': 'B',
+                                         'fps': 1.0, 'px_size': 1.0}).WriteData(images)
+    (data / 'images_metadata.ini').write_text(
+        '[MIfile]\nhdr_len = 0\nshape = [5, 32, 40]\npx_format = B\nfps = 1.0\npx_size = 1.0\n')
+    roi_mask = np.zeros((32, 40), dtype=np.int32)
+    roi_mask[:, 20:] = 1  # two ROIs: left and right halves
+    roi_mask.tofile(str(cfg_dir / 'roi_mask.raw'))
+    (cfg_dir / 'cfg.ini').write_text(
+        '[MIfile]\nfilename = ../images.dat\nmetadata_file = ../images_metadata.ini\n'
+        '[ROIs]\nmask_file = roi_mask.raw\n'
+        '[ImgTimes]\nvalues = [0, 1, 2, 3, 4]\n[ExpTimes]\nvalues = [1]\n'
+        '[Analysis]\ntype = DLS\nout_folder = ../../results\n')
+    workdir = tmp_path / 'a' / 'b' / 'c'  # deep enough that a wrong ../../results stays in tmp_path
+    workdir.mkdir(parents=True)
+    monkeypatch.chdir(workdir)
+    with caplog.at_level(logging.WARNING, logger='DSH'):
+        RP.LoadFromConfig(os.path.join('..', '..', '..', 'data', 'config', 'cfg.ini'), runAnalysis=True,
+                          outputSubfolder=None)
+    assert (tmp_path / 'results' / 'g2m1_ROI000_e00.dat').is_file()
+    assert 'unknown analysis type' not in caplog.text
