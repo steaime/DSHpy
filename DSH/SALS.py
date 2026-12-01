@@ -149,11 +149,11 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc', deb
         ctr_pos = config.Get('SALS', 'ctrpos', [0,0], int)
         r_slices = config.Get('SALS', 'rslices', None, float)
         a_slices = config.Get('SALS', 'aslices', None, float)
-        roi_maskfile = sf.GetAbsolutePath(config.Get('SALS', 'raw_mask', None, str), root_path=folder_root)
+        roi_maskfile = config.Get('SALS', 'raw_mask', None, str)
         if roi_maskfile is None:
             mask_raw = None
         else:
-            mask_raw = MI.ReadBinary(roi_maskfile, ROI_proc.MIinput.ImageShape(), 'B')
+            mask_raw = MI.ReadBinary(sf.GetAbsolutePath(roi_maskfile, root_path=folder_root), ROI_proc.MIinput.ImageShape(), 'B')
         SALSres = SALS(ROI_proc.MIinput, ctr_pos, [r_slices, a_slices], mask_raw, ROI_proc.imgTimes, ROI_proc.expTimes, BkgCorr=None)
     else:
         logger.warning('SALS.LoadFromConfig ERROR: no SALS section in configuration parameters. ROIproc object returned')

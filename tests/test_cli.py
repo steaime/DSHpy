@@ -7,7 +7,7 @@ import sys
 import numpy as np
 import pytest
 
-from DSH import Config, CorrMaps, Kernel
+from DSH import Config, CorrMaps, Kernel, MIfile, SALS
 from DSH import serial_SALSanalysis, serial_corrmap_calc
 
 # dsh-corrmaps flags that skip all the steps of the 'input_N' sections
@@ -38,6 +38,40 @@ def test_sals_cli_without_config_returns_error(tmp_path, monkeypatch):
     assert (tmp_path / 'serial_SALS.log').is_file()
     assert len(root.handlers) == n_handlers
     assert root.level == level
+
+
+@pytest.mark.parametrize('omitted', ['times', 'pixel_mask'])
+def test_sals_cli_minimal_config(tmp_path, monkeypatch, write_mifile, rng, omitted):
+    """Regression: dsh-sals (SALS.LoadFromConfig()) failed with TypeError (expected str, bytes or
+    os.PathLike object, not NoneType) on configuration files without [ImgTimes] and [ExpTimes]
+    (read by ROIproc.LoadFromConfig()), or without SALS.raw_mask, though they are optional:
+    image times then come from the fps, the exposure time is 1, and all pixels are used.
+    The SLS analysis gives the average intensity in each annulus."""
+    n, fps, shape = 4, 2.0, (32, 40)
+    data = rng.random((n,) + shape).astype(np.float32)
+    mi = write_mifile(data, fps=fps, name='images')
+    Config.ExportDict({'hdr_len': 0, 'shape': list(data.shape), 'px_format': 'f', 'fps': fps, 'px_size': 1.0},
+                      str(tmp_path / 'images_metadata.ini'), section_name='MIfile')
+    cfg = ('[General]\nfolder = ' + str(tmp_path) + '\n'
+           '[MIfile]\nfilename = images.dat\nmetadata_file = images_metadata.ini\n'
+           '[SALS]\nctrpos = [20, 16]\nrslices = [2, 7, 14]\naslices = [-3.15, 3.15]\n')
+    if omitted == 'times':
+        MIfile.WriteBinary(str(tmp_path / 'px_mask.raw'), np.ones(shape, dtype=np.uint8), 'B')
+        cfg += 'raw_mask = px_mask.raw\n'
+    else:
+        np.savetxt(str(tmp_path / 'times.txt'), np.arange(n) / fps)
+        cfg += '[ImgTimes]\nfile = times.txt\n[ExpTimes]\nvalues = [1]\n'
+    (tmp_path / 'cfg.ini').write_text(cfg + '[Analysis]\ntype = SLS\nout_folder = out\n')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['dsh-sals', str(tmp_path / 'cfg.ini')])
+    assert serial_SALSanalysis.main() == 0
+    out = tmp_path / 'out'
+    np.testing.assert_allclose(np.loadtxt(out / 'imgTimes.dat'), np.arange(n) / fps)
+    assert Config.Config(str(out / 'SALSconfig.ini')).Get('ExpTimes', 'values', None, float) == [1]
+    rois = SALS.SALS(mi, [20, 16], [[2, 7, 14], [-3.15, 3.15]]).ROIs  # 2 annuli
+    iavg = np.loadtxt(out / 'Iavg.dat')  # one row per ROI: r, theta, I(t0), I(t1), ...
+    np.testing.assert_allclose(iavg[:, 2:], [[data[t][rois == r].mean() for t in range(n)] for r in range(2)],
+                               rtol=1e-6)
 
 
 def test_corrmaps_cli_nonaff_only_logs_to_its_folder(tmp_path, monkeypatch):
