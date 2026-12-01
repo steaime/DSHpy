@@ -117,6 +117,13 @@ def test_roi_average_product_uint8(write_mifile, rng, no_buffer):
         np.testing.assert_allclose(cross[1, r], np.mean(d[1][masks[r]] * d[2][masks[r]]))
 
 
+def test_image_times_from_fps(write_mifile, rng):
+    """Regression: without image times, ROIproc computed them as np.arange(0, N/fps, 1/fps),
+    which rounding makes one element too long for some N and fps (11 times for 10 images at 3 fps)."""
+    mi = write_mifile(rng.random((10, 8, 8)).astype(np.float32), fps=3.0)
+    np.testing.assert_allclose(RP.ROIproc(mi, None).imgTimes, np.arange(10) / 3.0)
+
+
 def test_sals_dls_correlated_speckle(tmp_path, write_mifile, rng):
     """Regression: SALS.doDLS() always failed
     (TypeError: doSLS() got multiple values for keyword argument 'export_config').

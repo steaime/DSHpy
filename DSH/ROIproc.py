@@ -1199,7 +1199,8 @@ class ROIproc():
         
     def _loadTimes(self, imgTimes=None):
         if imgTimes is None:
-            self.imgTimes = np.arange(0, self.MIinput.ImageNumber() * 1./self.MIinput.GetFPS(), 1./self.MIinput.GetFPS())
+            # one time per image: np.arange(0, N/fps, 1/fps) can have N+1 elements because of rounding
+            self.imgTimes = np.arange(self.MIinput.ImageNumber()) * 1./self.MIinput.GetFPS()
             logger.debug('{0} image times automatically generated from MI metadata (fps={1}Hz)'.format(len(self.imgTimes), self.MIinput.GetFPS()))
         else:
             if (len(imgTimes) < self.MIinput.ImageNumber()):
