@@ -117,7 +117,7 @@ def test_roi_average_product_uint8(write_mifile, rng, no_buffer):
         np.testing.assert_allclose(cross[1, r], np.mean(d[1][masks[r]] * d[2][masks[r]]))
 
 
-def test_sals_dls(tmp_path, write_mifile, rng):
+def test_sals_dls_correlated_speckle(tmp_path, write_mifile, rng):
     """Regression: SALS.doDLS() always failed
     (TypeError: doSLS() got multiple values for keyword argument 'export_config').
     Images I = 0.8*B + 0.2*N_t share the speckle pattern B (N_t independent, contrast 1):

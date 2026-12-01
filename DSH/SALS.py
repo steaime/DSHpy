@@ -306,9 +306,9 @@ class SALS(RP.ROIproc):
             additional_params = sf.UpdateDict(additional_params, export_configparams)
         return RP.ROIproc.doDLS(self, saveFolder, lagtimes=lagtimes, export_configparams=additional_params, **kwargs)
     
-    def doSLS(self, saveFolder, export_configparams=None, **kwargs):
+    def doSLS(self, saveFolder, export_config=True, export_configparams=None, **kwargs):
         sf.CheckCreateFolder(saveFolder)
-        additional_params = {'SALS'    : self.GetSALSparams(), 
+        additional_params = {'SALS'    : self.GetSALSparams(),
                              'General' : {'generated_by': 'SALS.doSLS'}}
         if self.px_mask is not None:
             raw_mask_filename = os.path.join(saveFolder, 'px_mask.raw')
@@ -317,5 +317,5 @@ class SALS(RP.ROIproc):
 
         if export_configparams is not None:
             additional_params = sf.UpdateDict(additional_params, export_configparams)
-        # export_config is True by default; ROIproc.doDLS sets it to False when it calls doSLS
-        return RP.ROIproc.doSLS(self, saveFolder, export_configparams=additional_params, **kwargs)
+        # export_config is an argument: ROIproc.doDLS() calls doSLS(..., export_config=False)
+        return RP.ROIproc.doSLS(self, saveFolder, export_config=export_config, export_configparams=additional_params, **kwargs)
