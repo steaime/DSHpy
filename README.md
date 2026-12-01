@@ -71,17 +71,17 @@ vmaps = vel_maps.Compute()
 ## Tutorials
  The Jupyter notebooks in this repository illustrate how to use the package:
 
-| Notebook | Content |
-|---|---|
-| `tutorial1_mifiles.ipynb` | MIfiles and MIstacks; removal of intensity envelopes |
-| `tutorial2_corrmaps.ipynb` | Kernels and correlation maps |
-| `tutorial3_velmaps.ipynb` | Displacements and velocity maps |
-| `tutorial4_ROIs.ipynb` | Processing regions of interest |
-| `tutorial5_SALS.ipynb` | Small angle light scattering |
-| `tutorial6_DriftCorrection.ipynb` | Speckle translations and drift correction |
-| `tutorial7_DLSanalysis.ipynb` | DLS data from a commercial ALV goniometer |
+| Notebook | Content | Data |
+|---|---|---|
+| `tutorial1_mifiles.ipynb` | MIfiles and MIstacks; removal of intensity envelopes | sample files in `DSH/test`, synthetic images |
+| `tutorial2_corrmaps.ipynb` | Kernels and correlation maps | sample files in `DSH/test` |
+| `tutorial3_velmaps.ipynb` | Displacements and velocity maps | synthetic correlation maps, generated in the notebook |
+| `tutorial4_ROIs.ipynb` | Processing regions of interest | not available yet |
+| `tutorial5_SALS.ipynb` | Small angle light scattering | not available yet |
+| `tutorial6_DriftCorrection.ipynb` | Speckle translations and drift correction | not available yet |
+| `tutorial7_DLSanalysis.ipynb` | DLS data from a commercial ALV goniometer | not available yet |
 
- Tutorials 1 and 2 run on the small sample files in `DSH/test` (and on synthetic data). The others, and the `example*` notebooks, need experimental data that are not distributed with the package.
+ Tutorials 1 to 3 can be run as they are. Tutorials 4 to 7 need experimental data that are not distributed with DSHpy yet (each of them lists, at the top, the files it needs): for now, they show the results obtained on the original data.
 
 ## Logging
  DSHpy reports progress and problems through Python's `logging` module, with one logger per module (`DSH.CorrMaps`, `DSH.VelMaps`, ...). Warnings are printed by default; to also see the progress messages, in a script or notebook:

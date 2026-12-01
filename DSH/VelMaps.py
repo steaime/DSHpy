@@ -117,7 +117,9 @@ def g2m1_parab(displ, q, d0=1.0, baseline=0):
         dotpr = displ
     else:
         dotpr = np.multiply(q, displ)
-    return (np.pi/4)*np.true_divide(np.square(np.abs(ssp.erf(np.sqrt(-1j*dotpr)))),np.abs(dotpr))
+    # NaN displacements (e.g. image pairs beyond the last image) give NaN, without warnings
+    with np.errstate(invalid='ignore'):
+        return (np.pi/4)*np.true_divide(np.square(np.abs(ssp.erf(np.sqrt(-1j*dotpr)))),np.abs(dotpr))
 
 def g2m1_affine(displ, q, d0=1.0, baseline=0):
     """Simulates correlation data from given displacements
