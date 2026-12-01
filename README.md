@@ -69,19 +69,19 @@ vmaps = vel_maps.Compute()
 | `IOfunctions`, `Config`, `SharedFunctions` | Input/output of results, `.ini` configuration files, utilities |
 
 ## Tutorials
- The Jupyter notebooks in this repository illustrate how to use the package:
+ The Jupyter notebooks in the `tutorials` folder illustrate how to use the package. They read their input data in `tutorials/data` (see [tutorials/data/README.md](tutorials/data/README.md)) and write their results in `tutorials/output`:
 
 | Notebook | Content | Data |
 |---|---|---|
-| `tutorial1_mifiles.ipynb` | MIfiles and MIstacks; removal of intensity envelopes | sample files in `DSH/test`, synthetic images |
-| `tutorial2_corrmaps.ipynb` | Kernels and correlation maps | sample files in `DSH/test` |
+| `tutorial1_mifiles.ipynb` | MIfiles and MIstacks; removal of intensity envelopes | `data/samples`, synthetic images |
+| `tutorial2_corrmaps.ipynb` | Kernels and correlation maps | `data/samples` |
 | `tutorial3_velmaps.ipynb` | Displacements and velocity maps | synthetic correlation maps, generated in the notebook |
-| `tutorial4_ROIs.ipynb` | Processing regions of interest | not available yet |
-| `tutorial5_SALS.ipynb` | Small angle light scattering | not available yet |
-| `tutorial6_DriftCorrection.ipynb` | Speckle translations and drift correction | not available yet |
+| `tutorial4_ROIs.ipynb` | Processing regions of interest | `data/ROI_test` |
+| `tutorial5_SALS.ipynb` | Small angle light scattering | `data/SALS_test`: DLS part only, SLS images not available yet |
+| `tutorial6_DriftCorrection.ipynb` | Speckle translations and drift correction (run tutorial 4 first) | `data/ROI_test` |
 | `tutorial7_DLSanalysis.ipynb` | DLS data from a commercial ALV goniometer | not available yet |
 
- Tutorials 1 to 3 can be run as they are. Tutorials 4 to 7 need experimental data that are not distributed with DSHpy yet (each of them lists, at the top, the files it needs): for now, they show the results obtained on the original data.
+ Tutorials 1 to 4 and 6 can be run as they are, and so can the DLS part of tutorial 5. The SLS part of tutorial 5 and tutorial 7 need experimental data that are not distributed with DSHpy yet (a note at the top of each says which files): for now, they show the results obtained on the original data.
 
 ## Logging
  DSHpy reports progress and problems through Python's `logging` module, with one logger per module (`DSH.CorrMaps`, `DSH.VelMaps`, ...). Warnings are printed by default; to also see the progress messages, in a script or notebook:
