@@ -133,3 +133,6 @@ LOUANNE*.ipynb
 
 AnalysisNotebooks/
 test/
+# Tutorials: results written by the notebooks, and full-size data that are not distributed
+tutorials/output/
+tutorials/data/originals/

@@ -25,10 +25,11 @@ First version with a changelog. It also includes the work done since 1.0 (2023-2
 - Optional packages (emcee, pandas, astropy, scikit-image, cvxpy) are imported only by the functions that need them: importing DSHpy no longer prints warnings when they are missing ([#3](https://github.com/steaime/DSHpy/pull/3)).
 - Without emcee or pandas, `VelMaps.MCsamplePixel()` and `VelMaps.RefineMC()` raise `ImportError` instead of returning `None`; without scikit-image, `PostProcFunctions.DownsampleImage()` exists and raises `ImportError` when called ([#3](https://github.com/steaime/DSHpy/pull/3)).
 - "Created folder" messages are logged (level INFO) instead of printed; missing-file warnings of `VelMaps` are logged instead of printed ([#3](https://github.com/steaime/DSHpy/pull/3)).
-- Tutorial 3 (velocity maps) runs on synthetic correlation maps, generated in the notebook. Tutorials 4 to 7 say which experimental data they need: these are not distributed yet ([#4](https://github.com/steaime/DSHpy/pull/4)).
+- Tutorials are in the `tutorials` folder: they read their input data in `tutorials/data` and write their results in `tutorials/output`, no longer in the package folder. Tutorial 3 (velocity maps) runs on synthetic correlation maps, generated in the notebook ([#4](https://github.com/steaime/DSHpy/pull/4)). Tutorials 4 and 6 and the DLS part of tutorial 5 run on data now distributed in `tutorials/data` (the DLS images keep 1 pixel out of 3, see `tutorials/data/README.md`); the SLS part of tutorial 5 and tutorial 7 say which data they need, not distributed yet. Tutorials 1 and 6 run again with the current code. ([#7](https://github.com/steaime/DSHpy/pull/7))
 
 ### Removed
 - The `example*` notebooks, which needed experimental data that are not distributed with DSHpy, and `tutorial1_corrmaps.ipynb`, an obsolete tutorial (replaced by tutorials 1 and 2 in 2020) that had been added back by mistake ([#4](https://github.com/steaime/DSHpy/pull/4)).
+- Files written by tutorials 1 and 2 in `DSH/test`, which now only has the files used by the test suite. ([#7](https://github.com/steaime/DSHpy/pull/7))
 
 ### Fixed
 - With NumPy 2, `Config` wrote NumPy numbers as `np.int64(5)`, which could not be read back (e.g. by `MIfile.MergeMIfiles()`).
@@ -46,6 +47,8 @@ First version with a changelog. It also includes the work done since 1.0 (2023-2
 - `SALS.LoadFromConfig()` failed with `TypeError` without `SALS.raw_mask`, which is optional (all pixels are used) ([#6](https://github.com/steaime/DSHpy/pull/6)).
 - `ROIproc` and `SALS` without image times computed them from the fps with one time too many for some numbers of images and fps (e.g. 11 times for 10 images at 3 fps), and the DLS output `imgTimes.dat` had an extra line ([#6](https://github.com/steaime/DSHpy/pull/6)).
 - `SALS.doDLS()` always failed with `TypeError: doSLS() got multiple values for keyword argument 'export_config'`, also when run from a configuration file (`dsh-sals`) ([#6](https://github.com/steaime/DSHpy/pull/6)).
+- `ROIproc.RunFromConfig()`, also run by `ROIproc.LoadFromConfig(..., runAnalysis=True)`, resolved a relative `out_folder` from the working folder instead of the folder of the configuration file (as the other paths), and logged `unknown analysis type DLS` after every DLS analysis. ([#7](https://github.com/steaime/DSHpy/pull/7))
+- `ROIproc` crashed when saving results if image times were a list, e.g. `[ImgTimes] values` in a configuration file. ([#7](https://github.com/steaime/DSHpy/pull/7))
 - `CorrMaps`: pairs of images beyond the last one correlated with the last image instead of being NaN; `cropROI=None` with an unpadded kernel crashed.
 - `Kernel`: 'flat' kernels failed; kernels shared their default convolution options.
 - `SharedFunctions.BisectSorted()` failed on Python < 3.10; `MIfile` failed with float file offsets.
