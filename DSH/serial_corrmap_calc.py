@@ -1,9 +1,23 @@
 import sys
 import os
 import logging
-from DSH import Config, MIfile, CorrMaps, VelMaps, NonAffMaps, SharedFunctions
+from DSH import Config, MIfile, CorrMaps, VelMaps, NonAffMaps, SharedFunctions, Kernel
 
 logger = logging.getLogger(__name__)
+
+
+def _load_kernel(kernel_specs):
+    """Kernel object from the kernel_specs of the configuration file
+
+    kernel_specs is a dict as written by Kernel.ToDict() (with 'shape'), or, as in the default
+    configuration file, {'type':'Gauss', 'sigma':std_dev, 'cutoff':sigma_cutoff, 'padding':0/1}:
+    the kernel then extends int(sigma*cutoff) pixels on each side of its center
+    """
+    kernel_specs = dict(kernel_specs)
+    if 'shape' not in kernel_specs:
+        half_size = int(float(kernel_specs['sigma']) * float(kernel_specs['cutoff']))
+        kernel_specs['shape'] = [2*half_size+1, 2*half_size+1]
+    return Kernel.Kernel(kernel_specs)
 
 
 def _remove_log_handlers(root):
@@ -112,7 +126,7 @@ def _run():
                     
                     # Initialize image and correlation files
                     mi_file = MIfile.MIfile(mi_fname, meta_fname)
-                    corr_maps = CorrMaps.CorrMaps(mi_file, out_folder, lag_list, kernel_specs, img_range, crop_roi)
+                    corr_maps = CorrMaps.CorrMaps(mi_file, out_folder, lag_list, _load_kernel(kernel_specs), img_range, crop_roi)
                     
                     # Calculate correlation maps
                     if ('-skip_cmap' not in cmd_list):

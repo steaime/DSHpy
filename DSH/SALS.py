@@ -149,11 +149,11 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc', deb
         ctr_pos = config.Get('SALS', 'ctrpos', [0,0], int)
         r_slices = config.Get('SALS', 'rslices', None, float)
         a_slices = config.Get('SALS', 'aslices', None, float)
-        roi_maskfile = sf.GetAbsolutePath(config.Get('SALS', 'raw_mask', None, str), root_path=folder_root)
+        roi_maskfile = config.Get('SALS', 'raw_mask', None, str)
         if roi_maskfile is None:
             mask_raw = None
         else:
-            mask_raw = MI.ReadBinary(roi_maskfile, ROI_proc.MIinput.ImageShape(), 'B')
+            mask_raw = MI.ReadBinary(sf.GetAbsolutePath(roi_maskfile, root_path=folder_root), ROI_proc.MIinput.ImageShape(), 'B')
         SALSres = SALS(ROI_proc.MIinput, ctr_pos, [r_slices, a_slices], mask_raw, ROI_proc.imgTimes, ROI_proc.expTimes, BkgCorr=None)
     else:
         logger.warning('SALS.LoadFromConfig ERROR: no SALS section in configuration parameters. ROIproc object returned')
@@ -306,9 +306,9 @@ class SALS(RP.ROIproc):
             additional_params = sf.UpdateDict(additional_params, export_configparams)
         return RP.ROIproc.doDLS(self, saveFolder, lagtimes=lagtimes, export_configparams=additional_params, **kwargs)
     
-    def doSLS(self, saveFolder, export_configparams=None, **kwargs):
+    def doSLS(self, saveFolder, export_config=True, export_configparams=None, **kwargs):
         sf.CheckCreateFolder(saveFolder)
-        additional_params = {'SALS'    : self.GetSALSparams(), 
+        additional_params = {'SALS'    : self.GetSALSparams(),
                              'General' : {'generated_by': 'SALS.doSLS'}}
         if self.px_mask is not None:
             raw_mask_filename = os.path.join(saveFolder, 'px_mask.raw')
@@ -317,4 +317,5 @@ class SALS(RP.ROIproc):
 
         if export_configparams is not None:
             additional_params = sf.UpdateDict(additional_params, export_configparams)
-        return RP.ROIproc.doSLS(self, saveFolder, export_config=True, export_configparams=additional_params, **kwargs)
+        # export_config is an argument: ROIproc.doDLS() calls doSLS(..., export_config=False)
+        return RP.ROIproc.doSLS(self, saveFolder, export_config=export_config, export_configparams=additional_params, **kwargs)

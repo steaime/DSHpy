@@ -2,7 +2,9 @@
 import numpy as np
 import pytest
 
+from DSH import Config
 from DSH import ROIproc as RP
+from DSH import SALS
 from DSH import SharedFunctions as sf
 
 from conftest import make_speckle
@@ -63,6 +65,16 @@ def test_crosscorr_peak_finds_integer_shift(rng, shift):
         assert np.sign(xpeak) * np.sign(dx) == np.sign(ypeak) * np.sign(dy)
 
 
+def test_crosscorr_peak_overlap_method(rng):
+    """Regression: the 'overlap' subpixel method failed with NumPy 2.5
+    (TypeError: only 0-dimensional arrays can be converted to Python scalars)."""
+    ref = make_speckle((96, 96), 3.0, rng)
+    img = np.roll(ref, (3, -2), axis=(0, 1))
+    xpeak, ypeak, _ = RP.FindCrosscorrPeak(img, ref, SearchRange=8, SubpixelMethod='overlap')
+    assert xpeak == pytest.approx(-2, abs=0.1)
+    assert ypeak == pytest.approx(3, abs=0.1)
+
+
 # ---------------------------------------------------------------- integer pixels
 
 def test_crosscorr_matrix_uint8_matches_float(rng):
@@ -103,6 +115,34 @@ def test_roi_average_product_uint8(write_mifile, rng, no_buffer):
     for r in range(2):
         np.testing.assert_allclose(sq[0, r], np.mean(d[0][masks[r]] ** 2))
         np.testing.assert_allclose(cross[1, r], np.mean(d[1][masks[r]] * d[2][masks[r]]))
+
+
+def test_image_times_from_fps(write_mifile, rng):
+    """Regression: without image times, ROIproc computed them as np.arange(0, N/fps, 1/fps),
+    which rounding makes one element too long for some N and fps (11 times for 10 images at 3 fps)."""
+    mi = write_mifile(rng.random((10, 8, 8)).astype(np.float32), fps=3.0)
+    np.testing.assert_allclose(RP.ROIproc(mi, None).imgTimes, np.arange(10) / 3.0)
+
+
+def test_sals_dls_correlated_speckle(tmp_path, write_mifile, rng):
+    """Regression: SALS.doDLS() always failed
+    (TypeError: doSLS() got multiple values for keyword argument 'export_config').
+    Images I = 0.8*B + 0.2*N_t share the speckle pattern B (N_t independent, contrast 1):
+    normalized g2-1 at lags > 0 is 0.8^2 / (0.8^2 + 0.2^2) ~ 0.94."""
+    shape = (32, 40)
+    base = make_speckle(shape, 3.0, rng)
+    data = np.stack([0.8 * base + 0.2 * make_speckle(shape, 3.0, rng) for _ in range(6)]).astype(np.float32)
+    mi = write_mifile(data)
+    sals = SALS.SALS(mi, [20, 16], [[2, 7, 14], [-3.15, 3.15]])  # 2 annuli
+    out = tmp_path / 'dls'
+    sals.doDLS(str(out), lagtimes=[1, 2])
+    for roi in range(2):
+        g2m1 = np.loadtxt(out / 'g2m1_ROI{0:03d}_e00.dat'.format(roi))  # [dt, g2-1]
+        np.testing.assert_array_equal(g2m1[:, 0], [0, 1, 2])
+        np.testing.assert_allclose(g2m1[1:, 1], 0.94, atol=0.05)
+    config = Config.Config(str(out / 'SALSconfig.ini'))
+    assert config.Get('General', 'generated_by') == 'SALS.doDLS'
+    assert config.Get('SALS', 'ctrPos', None, float) == [20, 16]
 
 
 def test_subpixel_peak_paraboloid():

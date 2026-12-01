@@ -4,8 +4,10 @@ import logging
 import os
 import sys
 
+import numpy as np
 import pytest
 
+from DSH import Config, CorrMaps, Kernel, MIfile, SALS
 from DSH import serial_SALSanalysis, serial_corrmap_calc
 
 # dsh-corrmaps flags that skip all the steps of the 'input_N' sections
@@ -38,6 +40,40 @@ def test_sals_cli_without_config_returns_error(tmp_path, monkeypatch):
     assert root.level == level
 
 
+@pytest.mark.parametrize('omitted', ['times', 'pixel_mask'])
+def test_sals_cli_minimal_config(tmp_path, monkeypatch, write_mifile, rng, omitted):
+    """Regression: dsh-sals (SALS.LoadFromConfig()) failed with TypeError (expected str, bytes or
+    os.PathLike object, not NoneType) on configuration files without [ImgTimes] and [ExpTimes]
+    (read by ROIproc.LoadFromConfig()), or without SALS.raw_mask, though they are optional:
+    image times then come from the fps, the exposure time is 1, and all pixels are used.
+    The SLS analysis gives the average intensity in each annulus."""
+    n, fps, shape = 4, 2.0, (32, 40)
+    data = rng.random((n,) + shape).astype(np.float32)
+    mi = write_mifile(data, fps=fps, name='images')
+    Config.ExportDict({'hdr_len': 0, 'shape': list(data.shape), 'px_format': 'f', 'fps': fps, 'px_size': 1.0},
+                      str(tmp_path / 'images_metadata.ini'), section_name='MIfile')
+    cfg = ('[General]\nfolder = ' + str(tmp_path) + '\n'
+           '[MIfile]\nfilename = images.dat\nmetadata_file = images_metadata.ini\n'
+           '[SALS]\nctrpos = [20, 16]\nrslices = [2, 7, 14]\naslices = [-3.15, 3.15]\n')
+    if omitted == 'times':
+        MIfile.WriteBinary(str(tmp_path / 'px_mask.raw'), np.ones(shape, dtype=np.uint8), 'B')
+        cfg += 'raw_mask = px_mask.raw\n'
+    else:
+        np.savetxt(str(tmp_path / 'times.txt'), np.arange(n) / fps)
+        cfg += '[ImgTimes]\nfile = times.txt\n[ExpTimes]\nvalues = [1]\n'
+    (tmp_path / 'cfg.ini').write_text(cfg + '[Analysis]\ntype = SLS\nout_folder = out\n')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['dsh-sals', str(tmp_path / 'cfg.ini')])
+    assert serial_SALSanalysis.main() == 0
+    out = tmp_path / 'out'
+    np.testing.assert_allclose(np.loadtxt(out / 'imgTimes.dat'), np.arange(n) / fps)
+    assert Config.Config(str(out / 'SALSconfig.ini')).Get('ExpTimes', 'values', None, float) == [1]
+    rois = SALS.SALS(mi, [20, 16], [[2, 7, 14], [-3.15, 3.15]]).ROIs  # 2 annuli
+    iavg = np.loadtxt(out / 'Iavg.dat')  # one row per ROI: r, theta, I(t0), I(t1), ...
+    np.testing.assert_allclose(iavg[:, 2:], [[data[t][rois == r].mean() for t in range(n)] for r in range(2)],
+                               rtol=1e-6)
+
+
 def test_corrmaps_cli_nonaff_only_logs_to_its_folder(tmp_path, monkeypatch):
     """Regression: the non-affine step wrote its log to `out_folder`, which is only set by the
     'input_N' sections: with those steps skipped, main() crashed with UnboundLocalError."""
@@ -52,6 +88,28 @@ def test_corrmaps_cli_nonaff_only_logs_to_its_folder(tmp_path, monkeypatch):
     assert 'NonAffMaps' in (tmp_path / 'naff' / 'DSH.log').read_text()
     assert len(root.handlers) == n_handlers
     assert root.level == level
+
+
+def test_corrmaps_cli_computes_correlation_maps(tmp_path, monkeypatch, write_mifile, speckle_stack):
+    """Regression: dsh-corrmaps passed the kernel_specs of the configuration file (a dict) to
+    CorrMaps, which needs a Kernel object (AttributeError: 'dict' object has no attribute 'Padding').
+    kernel_specs as in the default configuration file: the kernel extends int(sigma*cutoff)
+    pixels on each side of its center, here 2."""
+    meta = {'hdr_len': 0, 'shape': [3, 24, 30], 'px_format': 'f', 'fps': 1.0, 'px_size': 1.0}
+    mi = write_mifile(speckle_stack(n_img=3, shape=(24, 30)).astype(np.float32), name='images')
+    Config.ExportDict(meta, str(tmp_path / 'images_metadata.ini'), section_name='MIfile')
+    cfg = tmp_path / 'cfg.ini'
+    cfg.write_text('[global]\nroot = ' + str(tmp_path) + '\n'
+                   "kernel_specs = {'type':'Gauss','sigma':1.0,'cutoff':2,'padding':1}\n"
+                   'lag_list = [1, 2]\n\n'
+                   '[input_1]\nmi_file = images.dat\nmeta_file = images_metadata.ini\nout_folder = cli\n')
+    monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-silent', '-skip_naff'] + SKIP_INPUT_STEPS[1:])
+    serial_corrmap_calc.main()
+    ker = Kernel.Kernel()
+    ker.Initialize((5, 5), 'Gauss', {'sigma': 1.0}, padding=True)
+    CorrMaps.CorrMaps(mi, str(tmp_path / 'direct'), [1, 2], ker).Compute()
+    for fname in ['CorrMap_d0.dat', 'CorrMap_d0001.dat', 'CorrMap_d0002.dat']:
+        assert (tmp_path / 'cli' / fname).read_bytes() == (tmp_path / 'direct' / fname).read_bytes()
 
 
 def test_corrmaps_cli_one_log_per_folder(tmp_path):

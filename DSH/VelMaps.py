@@ -612,6 +612,11 @@ class VelMaps():
         if MIfile_out is None:
             mifile_name = '_vMap' + str(file_suffix) + '.dat'
             MIfile_out = MI.MIfile(os.path.join(self.outFolder, mifile_name), mapMedatada)
+            if mapReshape and list(pxLoc) == [0, 0] and numPixels == self.ImageHeight()*self.ImageWidth():
+                # whole maps, pixels in row-major order: metadata as [time, row, column], as written
+                # by AssembleMultiproc(), for CalcDisplacements() and CalcGradients()
+                cf.ExportDict(dict(mapMedatada, shape=[int(numFrames), int(self.ImageHeight()), int(self.ImageWidth())]),
+                              os.path.join(self.outFolder, '_vMap' + str(file_suffix) + '_metadata.ini'), section_name='MIfile')
             closeAfter = True
             appendMode = False
             logger.debug('No output MIfile passed to VelMaps.Compute(): new MIfile ' + str(mifile_name) + ' created, will be closed after exporting data.')

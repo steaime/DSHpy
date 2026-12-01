@@ -30,6 +30,16 @@ def test_get_image_and_crop(write_mifile, rng):
     np.testing.assert_array_equal(mi.Read(zRange=[1, 4, 2], cropROI=roi), data[1:4:2, 2:6, 3:8])
 
 
+def test_get_image_negative_index(write_mifile, rng):
+    """Regression: -N (the Nth last image) failed with NumPy 2
+    (OverflowError: Python integer -1 out of bounds for uint64)."""
+    data = rng.random((4, 10, 12)).astype(np.float32)
+    mi = write_mifile(data)
+    mi.OpenForReading()
+    np.testing.assert_array_equal(mi.GetImage(-1), data[-1])
+    np.testing.assert_array_equal(mi.GetImage(-3, cropROI=[3, 2, 5, 4]), data[-3, 2:6, 3:8])
+
+
 def test_get_timetraces(write_mifile, rng):
     """Regression: reading one pixel per image failed with NumPy 2.5
     (ValueError: setting an array element with a sequence)."""

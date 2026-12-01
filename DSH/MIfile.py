@@ -419,7 +419,8 @@ class MIfile():
         """
         img_idx = int(img_idx)
         if (img_idx<0):
-            img_idx += self.ImgNumber
+            # int(): ImgNumber is np.uint64, and a negative int cannot be added to it (NumPy 2)
+            img_idx += int(self.ImgNumber)
         idx_in_buffer = ValidateBufferIndex(img_idx, buffer, buf_indexes)
         if (cropROI is None):
             if (idx_in_buffer is None):

@@ -945,7 +945,8 @@ def FindCrosscorrPeak(Image, Reference, SearchRange, SearchROI=None, SubgridShap
                 for j in range(4):
                     kj,lj = TopQuadCoords[j]
                     M[i,j] = CovarII[ki-kj-SearchRange[2],li-lj-SearchRange[0]]
-            a = np.matmul(np.linalg.inv(M), b)
+            # [:, 0]: b is a column vector, and float() of 1-element arrays fails (NumPy 2.5)
+            a = np.matmul(np.linalg.inv(M), b)[:, 0]
             dx = float(TopQuadCoords[0][1] + (a[1]+a[3])/np.sum(a) + SearchRange[0])
             dy = float(TopQuadCoords[0][0] + (a[2]+a[3])/np.sum(a) + SearchRange[2])
             j_x, i_y = int(np.floor(dx))-SearchRange[0], int(np.floor(dy))-SearchRange[2]
@@ -1113,7 +1114,7 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
     if config.HasOption('ImgTimes', 'values'):
         img_times = config.Get('ImgTimes', 'values', [1.], float)
         logger.debug('ROIproc.LoadFromConfig: {0} image times loaded from config file: {1}'.format(len(img_times), img_times))
-    else:
+    elif config.HasOption('ImgTimes', 'file'):
         num_times = config.Get('ImgTimes', 'number', 0, str)
         imgtimes_fname = config.Get('ImgTimes', 'file', None, str)
         if miin_isstack:
@@ -1124,10 +1125,13 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
         imgtimes_skiprow = config.Get('ImgTimes', 'skiprow', 0, int)
         img_times = iof.LoadImageTimes(imgtimes_fname, usecols=imgtimes_usecol, skiprows=imgtimes_skiprow, root_folder=None, return_unique=False)
         logger.debug('ROIproc.LoadFromConfig: {0} image times loaded from file {1}, column {2} (expected: {3})'.format(len(img_times), imgtimes_fname, imgtimes_usecol, num_times))
+    else:
+        img_times = None
+        logger.info('ROIproc.LoadFromConfig: no image times in config file: they will be computed from the MIfile fps')
     if config.HasOption('ExpTimes', 'values'):
         exp_times = config.Get('ExpTimes', 'values', [1.], float)
         logger.debug('ROIproc.LoadFromConfig: {0} exposure times loaded from config file: {1}'.format(len(exp_times), exp_times))
-    else:
+    elif config.HasOption('ExpTimes', 'file'):
         num_exptimes = config.Get('ExpTimes', 'number', 0, str)
         exptimes_fname = sf.GetAbsolutePath(config.Get('ExpTimes', 'file', None, str), root_path=folder_root)
         if miin_isstack:
@@ -1138,6 +1142,9 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
         exptimes_skiprow = config.Get('ExpTimes', 'skiprow', 0, int)
         exp_times = iof.LoadImageTimes(exptimes_fname, usecols=exptimes_usecol, skiprows=exptimes_skiprow, root_folder=None, return_unique=True)
         logger.debug('ROIproc.LoadFromConfig: {0} exposure times loaded from file {1}, column {2} (expected: {3})'.format(len(exp_times), exptimes_fname, exptimes_usecol, num_exptimes))
+    else:
+        exp_times = [1]
+        logger.info('ROIproc.LoadFromConfig: no exposure times in config file: one exposure time (1) assumed')
 
     ROI_proc = ROIproc(MIin, ROImasks, ROImetadata=ROImetadata, imgTimes=img_times, expTimes=exp_times)
     logger.info('ROIproc object loaded!')
@@ -1192,7 +1199,8 @@ class ROIproc():
         
     def _loadTimes(self, imgTimes=None):
         if imgTimes is None:
-            self.imgTimes = np.arange(0, self.MIinput.ImageNumber() * 1./self.MIinput.GetFPS(), 1./self.MIinput.GetFPS())
+            # one time per image: np.arange(0, N/fps, 1/fps) can have N+1 elements because of rounding
+            self.imgTimes = np.arange(self.MIinput.ImageNumber()) * 1./self.MIinput.GetFPS()
             logger.debug('{0} image times automatically generated from MI metadata (fps={1}Hz)'.format(len(self.imgTimes), self.MIinput.GetFPS()))
         else:
             if (len(imgTimes) < self.MIinput.ImageNumber()):

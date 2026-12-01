@@ -7,6 +7,7 @@ import pytest
 
 from DSH import Kernel as K
 from DSH import CorrMaps as CM
+from DSH import MIfile as MI
 from DSH import VelMaps as VM
 
 
@@ -189,3 +190,34 @@ def test_velmaps_recover_known_velocity(tmp_path, write_mifile, speckle_stack):
     np.testing.assert_allclose(vmaps.reshape((n_img,) + shape), np.broadcast_to(v, (n_img,) + shape), rtol=0.01)
     # one pixel at a time (this also failed with NumPy 2.5)
     np.testing.assert_allclose(vel_maps.ProcessSinglePixel([5, 7]), v[5, 7], rtol=0.01)
+
+
+def test_velmaps_displacements_and_gradients(tmp_path, write_mifile, speckle_stack):
+    """Regression: after VelMaps.Compute() (single process, as dsh-corrmaps with n_proc = 1),
+    CalcDisplacements() and CalcGradients() failed (OSError: _vMap_metadata.ini not found):
+    only AssembleMultiproc() wrote the metadata of the velocity maps as [time, row, column].
+    Model correlation maps as in test_velmaps_recover_known_velocity."""
+    fps, q, lags, n_img, shape = 10.0, 4.25, [1, 2, 4], 12, (20, 24)
+    rows, cols = np.indices(shape)
+    v = 0.1 + 0.005 * rows + 0.002 * cols
+    mi = write_mifile(speckle_stack(n_img=n_img, shape=shape).astype(np.float32), fps=fps)
+    out = str(tmp_path / 'cmaps')
+    cm = CM.CorrMaps(mi, out, lagList=lags, convKernel=gauss_kernel(padding=True))
+    cm.Compute()
+    for lag in lags:
+        model = VM.g2m1_parab(v * lag / fps, q)
+        np.broadcast_to(model, (n_img,) + shape).astype(np.float32).tofile(
+            os.path.join(out, 'CorrMap_d{0:04d}.dat'.format(lag)))
+    vel_maps = VM.VelMaps(cm, z_profile='Parabolic', q_value=q)
+    vel_maps.Compute()
+    displ = vel_maps.CalcDisplacements()  # sum of v * dt since the first image
+    np.testing.assert_allclose(displ, np.arange(1, n_img + 1)[:, None, None] * v / fps, rtol=0.01)
+    vel_maps.CalcGradients()
+    vmap_meta = os.path.join(out, '_vMap_metadata.ini')  # gradients have the shape of the velocity maps
+    for axis, slope in [(1, 0.005), (2, 0.002)]:  # d/d(row), d/d(column)
+        grad = MI.MIfile(os.path.join(out, '_vMap_grad{0}.dat'.format(axis)), vmap_meta).Read()
+        assert grad.shape == (n_img,) + shape
+        assert np.mean(grad) == pytest.approx(slope, rel=0.01)
+        # single pixels: velocities are recovered within ~0.5%, i.e. 1e-3 on the differences
+        np.testing.assert_allclose(grad, slope, atol=1e-3)
+    assert os.path.isfile(os.path.join(out, '_displMap_grad1.dat'))
