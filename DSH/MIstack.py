@@ -461,7 +461,7 @@ class MIstack():
         else:
             return res
         
-    def GetValues(self, pxLocs, tList, idx_list, do_squeeze=True, readConsecutive=1, lagFlip=None, zStep=1, mask_cropROI=None):
+    def GetValues(self, pxLocs, tList, idx_list, do_squeeze=True, readConsecutive=1, lagFlip=False, zStep=1, mask_cropROI=None):
         """Get values relative to a bunch of pixel location, time points and lags (assumes self.StackType=='tau')
         
         Parameters
@@ -476,8 +476,9 @@ class MIstack():
                           if >1 the output will still be a 3D array, but the first dimension will be
                           len(pxLoc) x readConsecutive
         lagFlip:          boolean or list of boolean with same shape as lagList
-                          indicates whether the time specified in tList is the smallest (lagFlip==False)
-                          or the largest (lagFlip==True) of the two times that are correlated
+                          indicates whether the time specified in tList is the smallest (lagFlip==False, default)
+                          or the largest (lagFlip==True) of the two times that are correlated.
+                          None is the same as False
         zStep:            Multiplicative factor for converting MIindex into lagtime (in image units)
                           Useful whenever the current MIfile was generated processing every N images
         mask_cropROI:     if working with masks, specify ROI to be loaded. Is shape should correspond to the mask
@@ -499,8 +500,9 @@ class MIstack():
         if (type(idx_list) not in [list, tuple, np.ndarray]):
             idx_list = [idx_list]
         if lagFlip is None:
-            lagFlip = np.ones_like(idx_list, dtype=bool)
-        elif (type(lagFlip) not in [list, tuple, np.ndarray]):
+            # NOTE: None used to mean True (all flipped)
+            lagFlip = False
+        if (type(lagFlip) not in [list, tuple, np.ndarray]):
             lagFlip = np.ones_like(idx_list, dtype=bool)*lagFlip
         if readConsecutive>1:
             res_shape = (len(pxLocs), len(idx_list), len(tList), readConsecutive)
@@ -513,7 +515,8 @@ class MIstack():
             if cur_mifile is not None:
                 for tidx in range(res.shape[2]):
                     if lagFlip[lidx]:
-                        if tList[tidx] >= idx_list[lidx]:
+                        # tList is in units of MIfile frames, lags in image units (one frame every zStep images)
+                        if tList[tidx] >= int(idx_list[lidx]/zStep):
                             img_idx = tList[tidx]-int(idx_list[lidx]/zStep)
                         else:
                             img_idx = None

@@ -173,6 +173,10 @@ class NonAffMaps():
 
     def LoadKernel(self, KernelSpecs):
         """Computes the convolution kernel for smoothing correlation functions
+
+        Returns a 3D kernel with axes (t, y, x), like the correlation maps.
+        'Gauss' kernel: exp(-(x^2+y^2)/sigma_xy^2 - t^2/sigma_z^2), i.e. sigma_xy and sigma_z are 1/e half-widths
+        (standard deviations sigma/sqrt(2), unlike Kernel.Kernel, where sigma is the standard deviation)
         """
         if (KernelSpecs['type']=='Flat'):
             ker3D = np.ones([2*KernelSpecs['size_z']+1, 2*KernelSpecs['size_xy']+1, 2*KernelSpecs['size_xy']+1])
@@ -180,10 +184,12 @@ class NonAffMaps():
             x = np.asarray(range(-KernelSpecs['size_xy'], KernelSpecs['size_xy']+1))
             y = np.asarray(range(-KernelSpecs['size_xy'], KernelSpecs['size_xy']+1))
             z = np.asarray(range(-KernelSpecs['size_z'], KernelSpecs['size_z']+1))
-            grid = np.meshgrid(x,y,z)
+            # (t, y, x) axes, like the data. NOTE: np.meshgrid(x, y, z) ('xy' indexing) gave axes (y, x, t),
+            # so the smoothing in time was applied along x
+            zz, yy, xx = np.meshgrid(z, y, x, indexing='ij')
             if (KernelSpecs['type']=='Gauss'):
-                ker3D = np.multiply(np.exp(np.divide(np.square(grid[0])+np.square(grid[1]),-np.square(KernelSpecs['sigma_xy']))),\
-                                    np.exp(np.divide(np.square(grid[2]),-np.square(KernelSpecs['sigma_z']))))
+                ker3D = np.multiply(np.exp(np.divide(np.square(xx)+np.square(yy),-np.square(KernelSpecs['sigma_xy']))),\
+                                    np.exp(np.divide(np.square(zz),-np.square(KernelSpecs['sigma_z']))))
             else:
                 raise ValueError('Kernel type "' + str(KernelSpecs['type']) + '" not supported')
         # Whatever kernel we are using, let's normalize so that weights has unitary integral

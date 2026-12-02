@@ -316,7 +316,35 @@ def MaxRadius(image_shape, center):
     """
     return np.max([np.linalg.norm(np.subtract(center, curcorner)) for curcorner in [[0,0], [0,image_shape[0]], [image_shape[1], 0], [image_shape[1],image_shape[0]]]])
 
-def radialAverage(image, nbins, center, r_range=None, stddev=False, weights=None, returnangles=False, 
+def _binned_stats(image, labels, nbins, weights=None, masknans=True):
+    """Weighted mean and standard deviation of image values in bins 0...nbins-1
+
+    Parameters
+    ----------
+    image    - 2D image
+    labels   - integer array with the bin of every pixel. Pixels with labels <0 or >=nbins are in no bin
+    nbins    - number of bins
+    weights  - None or array of weights, with the shape of image
+    masknans - if True, NaN pixels are not counted (otherwise they make their bin NaN)
+
+    Returns
+    -------
+    mean, std, norm : 1D arrays of length nbins (norm: sum of weights in each bin). Empty bins give NaN
+    """
+    image = np.asarray(image, dtype=float)
+    labels = np.asarray(labels)
+    w = np.ones(image.shape) if weights is None else np.asarray(weights, dtype=float)
+    use = (labels >= 0) & (labels < nbins)
+    if masknans:
+        use &= np.isfinite(image)
+    lab, w, val = labels[use].astype(np.intp), w[use], image[use]
+    norm = np.bincount(lab, weights=w, minlength=nbins)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        mean = np.bincount(lab, weights=w*val, minlength=nbins) / norm
+        var = np.bincount(lab, weights=w*np.square(val - mean[lab]), minlength=nbins) / norm
+    return mean, np.sqrt(var), norm
+
+def radialAverage(image, nbins, center, r_range=None, stddev=False, weights=None, returnangles=False,
                   return_norm=False, masknans=True, interpnan=False, left=None, right=None):
     """
     Calculate the angular profile averaged along the radial direction.
@@ -328,7 +356,7 @@ def radialAverage(image, nbins, center, r_range=None, stddev=False, weights=None
     center       - The [x,y] pixel coordinates used as the center.
     r_range      - [r_min, r_max], the range of radii to consider in the average.
                    Set r_max to None not to set any upper bound
-    stddev       - if specified, return the azimuthal standard deviation instead of the average
+    stddev       - if specified, return the standard deviation in every angular slice instead of the average
     weights      - can do a weighted average instead of a simple average if this keyword parameter
                    is set.  weights.shape must = image.shape.
     returnangles - if specified, return (radii_array,radial_profile)
@@ -349,16 +377,13 @@ def radialAverage(image, nbins, center, r_range=None, stddev=False, weights=None
         
     bins = np.linspace(-np.pi, np.pi, nbins+1, endpoint=True)
     r_map, a_map = sf.PixelCoordGrid(image.shape, center=center, coords='polar')
-    whichbin = np.digitize(a_map, bins)*np.logical_and(r_map>=r_min, r_map<r_max)
+    # np.digitize gives nbins+1 to angles equal to pi: they belong to the last slice
+    whichbin = np.clip(np.digitize(a_map, bins), 1, nbins)*np.logical_and(r_map>=r_min, r_map<r_max)
     bin_centers = (bins[1:]+bins[:-1])/2.0
 
-    if stddev:
-        ang_prof, norm = rp.ROIAverage(image, whichbin-1, weights=weights, masknans=masknans, evalFunc=SquareDistFromMean)
-        ang_prof = np.sqrt(ang_prof)
-    else:
-        # NOTE: np.digitize produces output in the [0, nbins+1] range, 0 denoting unassigned pixels. 
-        #       ROIAverage expects a mask in the [-1, nbins] range, -1 denoting unassigned pixels.
-        ang_prof, norm = rp.ROIAverage(image, whichbin-1, weights=weights, masknans=masknans)
+    # whichbin-1: slice of every pixel (0...nbins-1), -1 for pixels out of r_range
+    ang_mean, ang_std, norm = _binned_stats(image, whichbin-1, nbins, weights=weights, masknans=masknans)
+    ang_prof = ang_std if stddev else ang_mean
 
     if interpnan:
         ang_prof = np.interp(bin_centers,bin_centers[ang_prof==ang_prof], ang_prof[ang_prof==ang_prof],left=left,right=right)
@@ -380,7 +405,7 @@ def azimuthalAverage(image, center=None, stddev=False, returnradii=False, return
     image       - The 2D image
     center      - The [x,y] pixel coordinates used as the center. The default is 
                   None, which then uses the center of the image (including fractional pixels).
-    stddev      - if specified, return the azimuthal standard deviation instead of the average
+    stddev      - if specified, return the standard deviation in every radial bin instead of the average
     returnradii - if specified, return (radii_array,radial_profile)
     return_nr   - if specified, return number of pixels per radius *and* radius
     binsize     - size of the averaging bin.  Can lead to strange results if
@@ -412,18 +437,15 @@ def azimuthalAverage(image, center=None, stddev=False, returnradii=False, return
     # Find out which radial bin each point in the map belongs to
     whichbin = np.digitize(r,bins)
     
-    if stddev:
-        radial_prof, norm = rp.ROIAverage(image, whichbin-1, weights=weights, masknans=masknans, evalFunc=SquareDistFromMean)
-        radial_prof = np.sqrt(radial_prof)
-    else:
-        radial_prof, norm = rp.ROIAverage(image, whichbin-1, weights=weights, masknans=masknans)
+    rad_mean, rad_std, norm = _binned_stats(image, whichbin-1, nbins, weights=weights, masknans=masknans)
+    radial_prof = rad_std if stddev else rad_mean
     
     if interpnan:
         radial_prof = np.interp(bin_centers,bin_centers[radial_prof==radial_prof], radial_prof[radial_prof==radial_prof],left=left,right=right)
 
     if steps:
-        xarr = np.array(zip(bins[:-1],bins[1:])).ravel() 
-        yarr = np.array(zip(radial_prof,radial_prof)).ravel() 
+        xarr = np.column_stack((bins[:-1], bins[1:])).ravel()
+        yarr = np.repeat(radial_prof, 2)
         return xarr,yarr
     elif returnradii: 
         return bin_centers,radial_prof

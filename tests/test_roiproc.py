@@ -186,3 +186,152 @@ def test_run_from_handwritten_config(tmp_path, monkeypatch, caplog, speckle_stac
                           outputSubfolder=None)
     assert (tmp_path / 'results' / 'g2m1_ROI000_e00.dat').is_file()
     assert 'unknown analysis type' not in caplog.text
+
+
+# ---------------------------------------------------------------- SLS: background and exposure times
+
+def _sals_stack(write_mifile, name, per_ms, offset, exptimes, laser):
+    """Images offset + t_exp * laser * per_ms, for every laser intensity (time) and exposure time"""
+    imgs = [offset + te * iin * per_ms for iin in laser for te in exptimes]
+    return write_mifile(np.asarray(imgs, dtype=np.float32), name=name)
+
+
+def test_sls_dark_and_optical_background(tmp_path, write_mifile):
+    """Regression: with raw dark and optical backgrounds, doSLS subtracted the dark from the stored optical
+    background in place, once more at every (time, ROI): corrections drifted and repeated runs differed.
+    Synthetic images: sample = D + t_exp*Iin*(S + O), optical background = D + t_exp*Iin_opt*O, dark = D.
+    The corrected intensity must be S, for every time and ROI, and the stored backgrounds unchanged."""
+    shape, ctr = (64, 64), [32.0, 32.0]
+    exptimes = np.array([0.1, 1.0, 10.0])
+    yy, xx = np.indices(shape)
+    r = np.hypot(xx - ctr[0], yy - ctr[1])
+    S = 200.0 / (1 + (r / 6.0) ** 2)
+    O = 20.0 * np.exp(-r / 10.0) + 0.5
+    D = 2.0
+    laser, laser_opt = np.array([1.0, 0.8, 1.2]), 0.9
+    rslices = np.geomspace(3, 30, 5)
+
+    def sals(mi, pd=None):
+        return SALS.SALS(mi, centerPos=ctr, ROIslices=[rslices, None], expTimes=exptimes, PDdata=pd)
+
+    truth = sals(_sals_stack(write_mifile, 'truth', S, 0.0, exptimes, [1.0]))
+    _, S_true, _, _ = truth.doSLS(str(tmp_path / 'truth'), norm_PDdata=False)
+    dark_raw, _, _, _ = sals(_sals_stack(write_mifile, 'dark', 0 * S, D, exptimes, [1.0])).doSLS(
+        str(tmp_path / 'dark'), norm_PDdata=False)
+    opt_raw, _, _, _ = sals(_sals_stack(write_mifile, 'opt', O, D, exptimes, [laser_opt])).doSLS(
+        str(tmp_path / 'opt'), norm_PDdata=False)
+    opt_pd = [np.full(len(exptimes), laser_opt), np.full(len(exptimes), 0.5 * laser_opt)]
+
+    sample = sals(_sals_stack(write_mifile, 'sample', S + O, D, exptimes, laser),
+                  [np.repeat(laser, len(exptimes)), None])
+    sample.LoadBkg({'Dark': {'Iavg_raw': dark_raw}, 'Opt': {'Iavg_raw': opt_raw, 'PDdata': opt_pd}})
+    stored = {key: sample.BkgCorr[key]['Iavg_raw'].copy() for key in ['Dark', 'Opt']}
+    _, res1, best_idx, _ = sample.doSLS(str(tmp_path / 'run1'))
+    _, res2, _, _ = sample.doSLS(str(tmp_path / 'run2'))
+    assert len(np.unique(best_idx)) > 1  # different exposure times are used: all background rows are tested
+    np.testing.assert_allclose(res1, np.broadcast_to(S_true[0], res1.shape), rtol=1e-6)
+    np.testing.assert_array_equal(res1, res2)
+    for key in stored:
+        np.testing.assert_array_equal(sample.BkgCorr[key]['Iavg_raw'], stored[key])
+
+    # Regression: without PD data for the optical background, norm_PDdata=True (default) gave -inf.
+    # Now it is subtracted as measured (here the laser intensity changes, so the result is only close to S)
+    sample.LoadBkg({'Dark': {'Iavg_raw': dark_raw}, 'Opt': {'Iavg_raw': opt_raw}})
+    _, res3, _, _ = sample.doSLS(str(tmp_path / 'run3'))
+    np.testing.assert_allclose(res3, np.broadcast_to(S_true[0], res3.shape), rtol=0.05)
+
+
+def test_sls_background_pd_one_channel_verbose(tmp_path, write_mifile):
+    """Regression: an optical background with photodiode data for the incoming intensity only (PDdata=[Iin, None])
+    crashed when exporting the configuration (np.mean(None)), and doSLS(verbose=2) without opt_resc_trans raised
+    NameError (cur_trans) in a debug message."""
+    shape, ctr = (48, 48), [24.0, 24.0]
+    exptimes = np.array([0.1, 1.0, 10.0])
+    r = np.hypot(*(np.indices(shape) - np.array(ctr)[::-1, None, None]))
+    S, O = 200.0 / (1 + (r / 6.0) ** 2), 20.0 * np.exp(-r / 10.0) + 0.5
+    laser, laser_opt = np.array([1.0, 0.8]), 0.9
+
+    def sals(mi, pd=None):
+        return SALS.SALS(mi, centerPos=ctr, ROIslices=[np.geomspace(3, 20, 4), None], expTimes=exptimes, PDdata=pd)
+
+    _, S_true, _, _ = sals(_sals_stack(write_mifile, 'truth', S, 0.0, exptimes, [1.0])).doSLS(
+        str(tmp_path / 'truth'), norm_PDdata=False)
+    opt_raw, _, _, _ = sals(_sals_stack(write_mifile, 'opt', O, 0.0, exptimes, [laser_opt])).doSLS(
+        str(tmp_path / 'opt'), norm_PDdata=False)
+    sample = sals(_sals_stack(write_mifile, 'sample', S + O, 0.0, exptimes, laser), [np.repeat(laser, len(exptimes)), None])
+    sample.LoadBkg({'Opt': {'Iavg_raw': opt_raw, 'PDdata': [np.full(len(exptimes), laser_opt), None]}})
+    _, res, _, _ = sample.doSLS(str(tmp_path / 'run'), verbose=2)
+    np.testing.assert_allclose(res, np.broadcast_to(S_true[0], res.shape), rtol=1e-6)
+    conf = Config.Config(str(tmp_path / 'run' / 'SALSconfig.ini'))
+    assert conf.Get('OptBkg', 'PDdata')[0] == pytest.approx(laser_opt)
+
+
+def test_exposure_time_correction_factor(write_mifile):
+    """Regression: GetExptimes() added 0.01 ms whatever the correction factor."""
+    mi = write_mifile(np.ones((3, 8, 8), dtype=np.float32))
+    proc = RP.ROIproc(mi, None, expTimes=[0.1, 1.0, 10.0])
+    np.testing.assert_allclose(proc.GetExptimes(), [0.1, 1.0, 10.0])
+    proc.SetExptimeCorrFactor(0.5)
+    np.testing.assert_allclose(proc.GetExptimes(), [0.6, 1.5, 10.5])
+    assert proc.GetExptimes(exp_idx=0) == pytest.approx(0.6)
+    np.testing.assert_allclose(proc.GetExptimes(corr=False), [0.1, 1.0, 10.0])
+
+
+# ---------------------------------------------------------------- ROI labels
+
+def _three_roi_labels(shape=(10, 12), empty_middle=False):
+    masks = np.zeros((3,) + shape, dtype=np.int8)
+    masks[0, :5] = 1
+    if not empty_middle:
+        masks[1, 5:, 6:] = 1
+    masks[2, 5:, :3] = 1        # pixels [5:, 3:6] belong to no ROI
+    return RP.BinaryToIntegerMask(masks)
+
+
+def test_roi_eval_one_result_per_roi(rng):
+    """Regression: ROIEval looped on range(np.max(labels)), dropping the last ROI (labels are 0-based)."""
+    img = rng.random((10, 12))
+    labels = _three_roi_labels()
+    np.testing.assert_allclose(RP.ROIEval(img, labels, np.mean), RP.ROIAverage(img, labels)[0])
+    mins, maxs = RP.ROIEval(img, labels, [np.min, np.max])
+    assert len(mins) == 3 and mins[2] == img[5:, :3].min() and maxs[2] == img[5:, :3].max()
+
+
+def test_roi_eval_empty_roi(rng):
+    img = rng.random((10, 12))
+    mins = RP.ROIEval(img, _three_roi_labels(empty_middle=True), np.min)
+    assert len(mins) == 3 and np.isnan(mins[1]) and mins[2] == img[5:, :3].min()
+
+
+def test_integer_mask_many_rois():
+    """Regression: labels had the dtype of the binary masks (int8 from GenerateMasks): with more than 127 ROIs
+    they overflowed (OverflowError), and with exactly 128 ROIAverage found no ROI (int8 127+1 = -128)."""
+    for n_roi in [128, 200]:
+        masks = np.zeros((n_roi, n_roi, 3), dtype=np.int8)
+        for i in range(n_roi):
+            masks[i, i] = 1
+        labels = RP.BinaryToIntegerMask(masks)
+        assert labels.max() == n_roi - 1
+        img = np.arange(n_roi, dtype=float)[:, None] * np.ones((1, 3))
+        np.testing.assert_allclose(RP.ROIAverage(img, labels)[0], np.arange(n_roi))
+        np.testing.assert_allclose(RP.ROIAverage(img, labels.astype(np.int8) if n_roi == 128 else labels)[0][:3], [0, 1, 2])
+
+
+def test_sals_rois_from_raw_mask():
+    """Regression: with a raw integer mask, SALS.GenerateROIs rebuilt annuli from the ranges of radii and angles
+    of every ROI, crossing all radius ranges with all angle ranges (3 annuli gave 9 ROIs, with ROIEval dropping
+    the last label). Now the ROIs are the labels of the mask."""
+    shape, ctr = (40, 40), [20, 20]
+    rr = np.hypot(*(np.indices(shape) - np.array(ctr)[::-1, None, None]))
+    labels = np.full(shape, -1, dtype=np.int32)
+    for i, (r0, r1) in enumerate([(2, 6), (6, 10), (10, 15)]):
+        labels[(rr >= r0) & (rr < r1)] = i
+    masks, coords = SALS.GenerateROIs(labels, shape, ctr)
+    assert len(masks) == 3 and coords.shape == (3, 4)
+    for i in range(3):
+        np.testing.assert_array_equal(masks[i] > 0, labels == i)
+    assert np.all(np.diff(coords[:, 0]) > 0)  # mean radii increase
+    pxmask = np.ones(shape, dtype=np.int8)
+    pxmask[:, :20] = 0
+    masks, _ = SALS.GenerateROIs(labels, shape, ctr, maskRaw=pxmask)
+    np.testing.assert_array_equal(masks[1] > 0, (labels == 1) & (pxmask > 0))

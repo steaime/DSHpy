@@ -136,7 +136,8 @@ def BinaryToIntegerMask(BinaryMasks):
     intMask :     2D integer mask, reporting the ROI index every pixel belongs to
                   pixels belonging to no ROI will be set -1
     """
-    res = -1 * np.ones_like(BinaryMasks[0])
+    # int32 labels: with the dtype of the masks (e.g. int8 from GenerateMasks), labels > 127 would overflow
+    res = np.full(np.shape(BinaryMasks[0]), -1, dtype=np.int32)
     for i in range(len(BinaryMasks)):
         res = np.where(BinaryMasks[i], i, res)
     return res
@@ -224,7 +225,8 @@ def ROIAverage(image, ROImask, boolMask=False, weights=None, norm=None, masknans
             nbins = len(ROImask)
             ROIboolMask = ROImask
         else:
-            nbins = np.max(ROImask)+1
+            # int(): with small integer types (e.g. int8 labels up to 127), max+1 would overflow
+            nbins = int(np.max(ROImask))+1
             if BoundingBoxes is None:
                 ROIboolMask = [ROImask==b for b in range(nbins)]
             else:
@@ -346,7 +348,7 @@ def ROIAverage(image, ROImask, boolMask=False, weights=None, norm=None, masknans
     
     return ROI_avg, norm
 
-def ROIEval(image, ROImask, evalFuncs, evalParams={}):
+def ROIEval(image, ROImask, evalFuncs, evalParams={}, emptyValue=np.nan):
     """
     Evaluate a function or a list of functions on image values restricted to ROIs.
 
@@ -359,10 +361,11 @@ def ROIEval(image, ROImask, evalFuncs, evalParams={}):
     evalFuncs    - Function or list of functions to be evaluated. First argument should be array-like (it will be pixel values)
                    return value can be anything (does not need to be numeric)
     evalParams   - Dict or list of dicts, eventually specify additional parameters for evalFunc
+    emptyValue   - result for ROIs without pixels (labels between 0 and np.max(ROImask) that no pixel has)
 
     Returns
     -------
-    ROIres   :  if single function is given: list of results, one item per ROI
+    ROIres   :  if single function is given: list of results, one item per ROI (np.max(ROImask)+1 ROIs)
                 if multiple functions : list of lists of results
                                         ROIres[i][j] will be evaluation of i-th function on j-th ROI
     """
@@ -372,7 +375,9 @@ def ROIEval(image, ROImask, evalFuncs, evalParams={}):
         evalFuncs = [evalFuncs]
         flatten_res = True
     evalParams = sf.CheckIterableVariable(evalParams, len(evalFuncs), force_length=True)
-    ROIres = [[f(image[ROImask==b], **evalParams[i]) for b in range(np.max(ROImask))] for i, f in enumerate(evalFuncs)]
+    # Labels are 0-based (-1 outside every ROI, see BinaryToIntegerMask): ROIs 0...max, as in ROIAverage
+    ROIbool = [ROImask==b for b in range(int(np.max(ROImask))+1)]
+    ROIres = [[f(image[m], **evalParams[i]) if np.any(m) else emptyValue for m in ROIbool] for i, f in enumerate(evalFuncs)]
     if flatten_res:
         return ROIres[0]
     else:
@@ -1311,8 +1316,8 @@ class ROIproc():
             #logger.debug('GetBkgIbest found raw data for {0} background. Extracting {1}-th exposure time'.format(bkg_key, exp_idx))
             return self.GetBkgIraw(bkg_key=bkg_key, exp_idx=exp_idx)
         elif self.HasBkgIavg(bkg_key=bkg_key):
-            logger.debug('GetBkgIbest found only averaged data for {0} background. Renormalizing it to map it to {1}-th exposure time ({2}ms)'.format(bkg_key, exp_idx, self.GetExptimes(exp_idx=exp_idx, corr=exp_idx)))
-            return self.GetBkgIavg(bkg_key=bkg_key, texp=self.GetExptimes(exp_idx=exp_idx, corr=exp_idx))
+            logger.debug('GetBkgIbest found only averaged data for {0} background. Renormalizing it to map it to {1}-th exposure time ({2}ms)'.format(bkg_key, exp_idx, self.GetExptimes(exp_idx=exp_idx)))
+            return self.GetBkgIavg(bkg_key=bkg_key, texp=self.GetExptimes(exp_idx=exp_idx))
         else:
             return nobkg_res
     def GetDarkBkgIbest(self, exp_idx, nobkg_res=None):
@@ -1337,7 +1342,8 @@ class ROIproc():
             res = [0, 0]
         if PDidx < 0:
             if calc_avg and sf.IsIterable(res[0]):
-                return [np.mean(x) for x in res]
+                # a channel can be missing (e.g. PDdata=[Iin, None])
+                return [np.mean(x) if x is not None else None for x in res]
             else:
                 return res
         elif PDidx < len(res):
@@ -1426,7 +1432,8 @@ class ROIproc():
         else:
             raise ValueError('{0}-th exposure time unavailable ({1} exposure times total)'.format(exp_idx, len(self.expTimes)))
         if corr and self.ExpTimeCorrFactor != 0:
-            return res * (1+0.01/res)
+            # t_exp,corr = t_exp * (1 + dt/t_exp) = t_exp + dt, with dt = self.ExpTimeCorrFactor
+            return np.add(res, self.ExpTimeCorrFactor)
         else:
             return res
         
@@ -1951,13 +1958,19 @@ class ROIproc():
                         cur_opt = self.GetOptBkgIbest(exp_idx=BestExptime_Idx[tidx,ridx])
                         if cur_opt is not None:
                             if cur_dark is not None:
-                                cur_opt -= cur_dark
+                                # NOTE: not in place (cur_opt -= cur_dark): cur_opt can be a view of the stored
+                                # background, which would then lose cur_dark again at every (time, ROI)
+                                cur_opt = cur_opt - cur_dark
                             cur_opt_normf = 1
-                            if norm_PDdata:
+                            # Rescale the optical background by the laser intensity only if it is known
+                            # for both sample and background (without PD data GetOptBkgPDdata() gives 0)
+                            if norm_PDdata and self.HasPDdata() and self.HasOptBkgPDdata():
                                 opt_mon = self.GetOptBkgPDdata(0, calc_avg=True)
                                 if opt_mon is not None:
                                     if self.HasDarkBkgPDdata():
                                         opt_mon -= self.GetDarkBkgPDdata(0, calc_avg=True)
+                                    # transmitted intensity (only read with opt_resc_trans), also used in the debug message below
+                                    cur_trans = None
                                     if opt_resc_trans:
                                         cur_trans = self.GetPDdata(chIdx=1, tidx=tidx, tgroup_len=self.NumExpTimes())
                                         if cur_trans is None:

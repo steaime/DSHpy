@@ -2,6 +2,53 @@
 
 Notable changes to DSHpy. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- `RateMaps.g2m1_strexp()`: model for stretched (beta<1) or compressed (beta>1) exponential decays, `baseline + (d0-baseline)*exp(-|q*displ|^beta)` (same convention as `CorrDecay.stretched_exp()`), with its analytic inverse `invert_strexp()`. `RateMaps(..., z_profile='StrExp', beta=...)` maps relaxation rates; `g2m1_sample()` also samples it.
+- `fit_corr` option of `RateMaps.Compute()`, `ComputeMultiproc()`, `ProcessMultiPixel()` and `ProcessSinglePixel()` (and of the `ratemap_parameters` section of `dsh-corrmaps`): if `True`, correlations are not inverted into displacements, but fitted directly with the model, `g(rate*tau + offset)`, by nonlinear least squares (`RateMaps.fit_rate_corr()`). With `method='lstsq'` the offset is 0, with `'linfit'` and `'lstsq_wint'` it is fitted; `'mean'` cannot be used.
+- `fit_yrange=[min, max]` option, in the same functions: only fit displacements (`fit_corr=False`) or correlations (`fit_corr=True`) in this range. Either bound can be `None`.
+- `RateMaps.fit_strexp_corr()`: fits correlations with a stretched or compressed exponential, finding both the rate and the exponent (`scipy.optimize.least_squares`), with bounds on the exponent (`beta_bounds`, default 0.2 to 4). Tutorial 3 has a new section on stretched-exponential maps, on synthetic data.
+- Tutorial 5: synthetic example of SLS background correction (dark and optical background), which runs without the SLS data that are not distributed yet.
+
+### Changed
+- `VelMaps` is renamed `RateMaps` (module `DSH.RateMaps`, class `RateMaps`), since it also maps relaxation rates. Code using `from DSH import VelMaps` must be updated. Tutorial 3 is now `tutorial3_ratemaps.ipynb`, with a section on `fit_corr` and `fit_yrange`.
+- Output files and configuration sections of `RateMaps` are renamed: `_vMap*.dat` -> `_rateMap*.dat` (also `_rateMap_metadata.ini`, `_rateMap_grad*.dat`, ...), `VelMapsConfig*.ini` -> `RateMapsConfig*.ini`, `[velmap_parameters]` -> `[ratemap_parameters]` (also in the configuration files of `dsh-corrmaps`), `[velmap_metadata]` -> `[ratemap_metadata]`. Folders and configuration files written with the old names are still read, with a warning.
+- `RateMaps.ComputeMultiproc()` is redesigned: each process gets a block of pixels and a description of the analysis, loads its own correlation maps and saves its own partial file, and `AssembleMultiproc()` writes the same files as `Compute()` (and removes the partial files, unless `cleanup=False`). Both return the rate maps [time, pixel], like `Compute()`. `px_per_chunk` is optional. Scripts calling it must protect their main code with `if __name__ == '__main__':` on Windows and macOS.
+- `RateMaps.RefineMC()` is flagged as under development: it warns (`UserWarning`) that it does not work yet, and its docstring lists the known problems.
+- `RateMaps.LoadFromConfig()` and `dsh-corrmaps` also read `z_profile`, `beta`, `fit_corr` and `fit_yrange` from the configuration file (`z_profile` was ignored: maps were always computed with the parabolic profile).
+- The `d0` and `baseline` arguments of `g2m1_parab()` and `g2m1_affine()` were ignored: the models now go from `d0` (zero displacement) to `baseline`. This changes `RateMaps.MCsamplePixel()` and `RefineMC()`, where d0 and baseline were sampled but had no effect on the likelihood. With the default values (1 and 0) nothing changes.
+- An unknown `method` raises `ValueError` (it was silently treated as `'mean'`); so do an unknown `z_profile` and `beta <= 0`, when `RateMaps` is created.
+- The sample files of the test suite moved from `DSH/test` to `tests/data`.
+- `SharedFunctions.PixelCoordGrid()`: the pixel in row i and column j has coordinates (j, i) (minus the center), with a pitch of 1 pixel. It used `np.linspace(0, N, N)`, a pitch of N/(N-1), which also moved the center by center/N (half a pixel for a beam at (256, 256)). **Results change slightly**: SALS ROIs (and their q, about 0.2% lower on 512x512 images), `radialAverage()`, `FindAzimuthalExtrema()`, `ProbeLocation2D()`.
+- `MIstack.GetValues()` and `CorrMaps.GetCorrValues()` default to `lagFlip=False` (correlation between t and t+tau, as `GetCorrTimetrace()`); `None` used to mean flipped (t-tau and t).
+- `SALS.GenerateROIs()` with a raw integer mask uses its labels as ROIs (one per label, 0 to max), with coordinates [r, a, dr, da] spanning the radii and angles of their pixels. It used to rebuild annuli and sectors from those ranges, crossing every range of radii with every range of angles (3 annuli gave 9 ROIs).
+- `RateMaps`: `RateMapsConfig.ini` also contains the configuration of the correlation maps, so that `LoadFromConfig()` loads everything from it.
+- When the optical background has no photodiode data, `ROIproc.doSLS()` (and `SALS.doSLS()`) with `norm_PDdata=True` subtracts it as measured, instead of returning `-inf` (division by zero).
+
+### Removed
+- `LOUANNE_SALSanalysis.ipynb`, a personal analysis notebook.
+- `DSH/.git`, a nested git repository left in the package folder in 2020 (one commit, of files that are in the history of this repository).
+
+### Fixed
+- `RateMaps` (`VelMaps`) computed rates `step**2` times too small from correlation maps computed every `step` images (`imgRange` with a step other than 1): time delays were converted from images to seconds with the frame rate of the correlation maps, divided by the step once more.
+- Pixels decorrelating before the first lag (no correlation above the cutoffs) got a rate of 0 with `method='lstsq'`, as if they did not move; they now get NaN, as with `'linfit'`. With `method='mean'`, the zero-lag point gave infinite rates (with `signed_lags=True`, or with one lag only).
+- With `method='linfit'` and a single lag time, one NaN intercept at a previous time made all later ones NaN for that pixel.
+- `g2m1_parab()` gave NaN at zero displacement (instead of 1).
+- `RateMaps.ComputeMultiproc()` failed on Windows (`TypeError: cannot pickle 'BufferedReader' instances`: the processes got the `RateMaps` object and open output files), left out the last `n_pixels % numProcesses` pixels, and failed when assembling the output (`AssembleMultiproc()` called without its file name).
+- `ROIproc.doSLS()` (also `SALS.doSLS()`) with raw dark and optical backgrounds (`'Iavg_raw'`) subtracted the dark from the stored optical background in place, once more at every time and ROI: the correction drifted along the analysis, and repeated analyses gave different results.
+- `ROIproc.GetExptimes()` corrected exposure times by 0.01 ms whatever the correction factor set with `SetExptimeCorrFactor()`; the correction of the averaged backgrounds (`'Iavg'`) skipped the first exposure time.
+- `RateMaps.Compute(tRange=...)` divided the frame rate stored in the object by the time step of `self.tRange` at every call: the output maps had the wrong frame rate, and so had the rates of later calls.
+- A `RateMaps` that failed to initialize closed the correlation maps it was given.
+- `RateMaps.LoadFromConfig()` always failed (`AssertionError: Source dict missing required keys`): the configuration file of the rate maps had no configuration of the correlation maps. Files written before are still read, with `CorrMapsConfig.ini` from the same folder.
+- `ROIproc.ROIEval()` dropped the last ROI (labels are 0-based); it gives NaN for empty ROIs.
+- `ROIproc.BinaryToIntegerMask()` failed with more than 127 ROIs (labels had the int8 type of the masks), and `ROIAverage()` found no ROI with int8 labels up to 127 (127+1 overflowed).
+- `MIstack.GetValues()` with `lagFlip=True` and `zStep > 1` (correlation maps computed every few images) returned NaN for valid image pairs at early times. This adds data to `RateMaps` fits (`lagFlip='BOTH'`) of such maps.
+- `PostProcFunctions.radialAverage()` and `azimuthalAverage()`: one NaN pixel made every bin NaN; `stddev=True` gave the spread around the mean of the whole image instead of each bin; `radialAverage()` returned `nbins+1` values when pixels were at angle pi; `azimuthalAverage(steps=True)` failed. They are also about 50 times faster.
+- `NonAffMaps`: the 'Gauss' smoothing kernel had axes (y, x, t) instead of (t, y, x): the smoothing in time was applied along x. (`sigma_xy`, `sigma_z` are still the 1/e half-widths.)
+- `ROIproc.doSLS()`: a background with `PDdata=[Iin, None]` crashed when exporting the configuration; with `verbose > 1`, `norm_PDdata=True` and `opt_resc_trans=False`, a debug message raised `NameError`.
+- The default configuration file of `dsh-corrmaps` gave the velocity map options as `qValue`, `signedLags`, `consecOnly`, `maxHoles`, `maskOpening`, which were ignored (default values were used): they are now `q_value`, `signed_lags`, ...
+
 ## [1.1] - 2026-11-30
 
 First version with a changelog. It also includes the work done since 1.0 (2023-2026), listed here only in short: averaging of g2-1 on arbitrary intervals and in parallel; correlation maps with `save_tRange`; `ROIproc.CalcCorrelation()`; subpixel drift correction; background and exposure time corrections; custom image times; DLS analysis (`DLSfuncs`); coarse-graining of correlation maps and stretched-exponential fits.

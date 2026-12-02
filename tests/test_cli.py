@@ -133,13 +133,40 @@ def test_corrmaps_cli_one_log_per_folder(tmp_path):
     assert 'second analysis' in log_b and 'first analysis' not in log_b
 
 
-def test_default_config_files_are_installed(repo_test_data):
+def test_default_config_files_are_installed():
     """The default configuration files are package data: they must be installed with the package
     (CI installs the package without -e, so this checks the wheel)."""
     import DSH
-    repo_cfg = os.path.join(os.path.dirname(repo_test_data), 'config')
+    repo_cfg = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'DSH', 'config')
     installed_cfg = os.path.join(os.path.dirname(DSH.__file__), 'config')
     expected = sorted(f for f in os.listdir(repo_cfg) if f.endswith('.ini'))
     assert expected
     missing = [f for f in expected if not os.path.isfile(os.path.join(installed_cfg, f))]
     assert missing == []
+
+
+@pytest.mark.parametrize('n_proc', [1, 2])
+def test_corrmaps_cli_rate_maps(tmp_path, monkeypatch, write_mifile, speckle_stack, n_proc):
+    """dsh-corrmaps computes correlation maps, rate maps (in parallel with n_proc > 1: ComputeMultiproc(),
+    then AssembleMultiproc()), displacements and gradients, with the options of [ratemap_parameters]."""
+    meta = {'hdr_len': 0, 'shape': [6, 20, 24], 'px_format': 'f', 'fps': 1.0, 'px_size': 1.0}
+    write_mifile(speckle_stack(n_img=6, shape=(20, 24)).astype(np.float32), name='images')
+    Config.ExportDict(meta, str(tmp_path / 'images_metadata.ini'), section_name='MIfile')
+    cfg = tmp_path / 'cfg.ini'
+    cfg.write_text('[global]\nroot = ' + str(tmp_path) + '\nn_proc = ' + str(n_proc) + '\npx_per_proc = 50\n'
+                   "kernel_specs = {'type':'Gauss','sigma':1.0,'cutoff':2,'padding':1}\n"
+                   'lag_list = [1, 2]\n\n'
+                   '[ratemap_parameters]\nq_value = 2.0\nmethod = lstsq\nfit_corr = 1\n\n'
+                   '[input_1]\nmi_file = images.dat\nmeta_file = images_metadata.ini\nout_folder = cli\n')
+    monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-silent', '-skip_naff'])
+    serial_corrmap_calc.main()
+    out = tmp_path / 'cli'
+    for fname in ['_rateMap.dat', '_rateMap_metadata.ini', 'RateMapsConfig.ini', '_displMap.dat',
+                  '_rateMap_grad1.dat', '_displMap_grad2.dat']:
+        assert (out / fname).is_file(), fname
+    assert not [f for f in os.listdir(out) if f.startswith('_rateMap_0')]
+    conf = Config.Config(str(out / 'RateMapsConfig.ini'))
+    assert conf.Get('ratemap_parameters', 'q_value', None, float) == 2.0
+    assert conf.Get('ratemap_parameters', 'fit_corr', None, bool) is True
+    rmaps = MIfile.MIfile(str(out / '_rateMap.dat'), str(out / '_rateMap_metadata.ini')).Read()
+    assert rmaps.shape == (6, 20, 24)

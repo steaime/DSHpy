@@ -5,7 +5,7 @@ Input files of the tutorials, one folder per dataset. The tutorials run from the
 
 | Folder | Used by | Content |
 |---|---|---|
-| `samples` | tutorials 1, 2 | `MIfile.dat`: 2 speckle images, 200x300 pixels, 8 bit (also in `DSH/test`, for the test suite); `MIfile16bit.dat`: 16-bit images. Metadata in `metadata.ini`, `metadata16bit.ini` |
+| `samples` | tutorials 1, 2 | `MIfile.dat`: 2 speckle images, 200x300 pixels, 8 bit (also in `tests/data`, for the test suite); `MIfile16bit.dat`: 16-bit images. Metadata in `metadata.ini`, `metadata16bit.ini` |
 | `ROI_test` | tutorials 4, 6 | `MI.raw`: 10 speckle images, 256x256 pixels, 8 bit, 10 images per second (`MI_metadata.ini`); `MI_imgTimes.dat`: image and exposure times; `px_mask.raw`: mask of valid pixels (256x256, 8 bit); `config/ROIprocConfig_manual.ini` and `config/ROI_mask.raw`: hand-written configuration of a DLS analysis, with its ROI mask |
 | `SALS_test` | tutorial 5 (DLS part) | `MI_DLS.raw`: 50 SALS images, 8 bit, 10 images per second, with image times (`MI_DLS_imgTimes.dat`) and pixel mask (`MI_DLS_pxmask.raw`). See below |
 | `DLS` | tutorial 7 | not available yet: ALV correlator files `DLS_200nm*.ASC` |

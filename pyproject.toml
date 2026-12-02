@@ -30,7 +30,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# VelMaps.MCsamplePixel(), VelMaps.RefineMC()
+# RateMaps.MCsamplePixel(), RateMaps.RefineMC()
 mcmc = ["emcee", "pandas"]
 # PostProcFunctions: astropy convolution, DownsampleImage()
 postproc = ["astropy", "scikit-image"]
@@ -51,7 +51,7 @@ Issues = "https://github.com/steaime/DSHpy/issues"
 [tool.setuptools]
 packages = ["DSH"]
 # The wheel only gets the data files listed in package-data below. MANIFEST.in only
-# drives the sdist, which also ships the test suite and its sample data (DSH/test)
+# drives the sdist, which also ships the test suite and its sample data (tests/data)
 include-package-data = false
 
 [tool.setuptools.package-data]
