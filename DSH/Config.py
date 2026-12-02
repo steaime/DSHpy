@@ -234,7 +234,14 @@ class Config():
         """Add new key to section or set existing key value
         """
         self.config.set(sect, key, _to_ini_str(value))
-        
+
+    def RemoveOption(self, sect, key):
+        """Remove a key from a section. Returns True if the key was there, False otherwise
+        """
+        if self.config.has_section(sect):
+            return self.config.remove_option(sect, key)
+        return False
+
     def ToDict(self, section=None):
         """Export to dictionary
         

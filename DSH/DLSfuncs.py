@@ -80,7 +80,12 @@ def read_file(fpath, skiplines=15, corr_hdr='"Correlation"', count_hdr='"Count R
             res['plot'] = fig
     return res
 
-def merge_results(froot, fname_pre='', fname_ext='.ASC', plot=True):
+def merge_results(froot, fname_pre='', fname_ext='.ASC', plot=True, out_folder=None):
+    """Averages the correlation functions of all repetitions, for each angle in folder froot.
+
+    If plot is True, the figure is saved as CorrFunctions_exp.png in out_folder
+    (default: froot, the folder of the input files).
+    """
 
     corr_fnames, unique_angleIDs, nrep = browse_folder(froot, fname_pre, fname_ext)
 
@@ -139,7 +144,7 @@ def merge_results(froot, fname_pre='', fname_ext='.ASC', plot=True):
             ax[i].set_ylabel(r'$\left[ g_2(q, \tau) - 1 \right]/\beta$')
         ax[1].legend()
 
-        fig.savefig(os.path.join(froot, 'CorrFunctions_exp.png'))
+        fig.savefig(os.path.join(froot if out_folder is None else out_folder, 'CorrFunctions_exp.png'))
 
     return {'tau': np.array(dt), 'q': np.array(q), 'avg_corr': np.array(avg_corr), 'std_corr': np.array(std_corr), 
             'exptau': np.array(exptau), 'expfit_corr': np.array(expfit_corr)}

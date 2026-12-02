@@ -504,7 +504,7 @@ def _block_mean(arr, b):
 
 
 def test_load_merged_stack(tmp_path, write_mifile, speckle_stack, caplog):
-    """MIstack.LoadMerged() reads a file merged by MIstack.CoarseGrain(merge=True) as a MIstack, the same as the maps
+    """MIstack(merged_fname, Load=True) reads a file merged by MIstack.CoarseGrain(merge=True), the same as the maps
     coarse-grained in separate files. Regression: every MIfile read from metadata written by MIstack.CoarseGrain()
     or Export() (with 'endian = ') logged a warning (endianness "None" not recognized)"""
     import logging
@@ -515,7 +515,7 @@ def test_load_merged_stack(tmp_path, write_mifile, speckle_stack, caplog):
     merged_fname = str(tmp_path / 'merged' / 'cg.dat')
     stack.CoarseGrain(bin_x=2, bin_t=3, out_path=merged_fname, merge=True, n_threads=1)
     with caplog.at_level(logging.WARNING):
-        merged = MIs.LoadMerged(merged_fname)
+        merged = MIs.MIstack(merged_fname, Load=True, StackType='tau')
     assert not [rec for rec in caplog.records if rec.levelno >= logging.WARNING]
     assert merged.IdxList == separate.IdxList == [0, 1, 2, 4]
     assert merged.ImageShape() == separate.ImageShape() == (5, 6) and merged.ImgsPerMIfile == 4

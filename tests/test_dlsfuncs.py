@@ -33,3 +33,19 @@ def test_merge_results_skips_file_with_wrong_length(tmp_path, caplog):
     # g2-1 ~ exp(-2*tau/exptau) at short times: exptau = 2 ms
     assert res['exptau'][0] == pytest.approx(2.0, rel=1e-3)
     assert res['q'][0] == pytest.approx(4 * np.pi * 1.332 / 0.6328 * np.sin(np.pi / 4))  # 1/um
+
+
+def test_merge_results_saves_figure_in_out_folder(tmp_path):
+    """With out_folder, the figure is saved there and not in the folder of the input files."""
+    import matplotlib.pyplot as plt
+    plt.switch_backend('Agg')  # no window
+    tau =np.logspace(-3, 2, 40)  # ms
+    g = 0.8 * np.exp(-tau / 1.0)
+    data_dir, out_dir = tmp_path / 'data', tmp_path / 'out'
+    data_dir.mkdir()
+    out_dir.mkdir()
+    _write_alv(data_dir / '0001_0001.ASC', tau, g, g)
+    DLSfuncs.merge_results(str(data_dir), plot=True, out_folder=str(out_dir))
+    plt.close('all')
+    assert (out_dir / 'CorrFunctions_exp.png').is_file()
+    assert not (data_dir / 'CorrFunctions_exp.png').exists()

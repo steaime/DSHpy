@@ -1,13 +1,14 @@
+"""Rate maps (e.g. velocity maps) from correlation maps: class RateMaps.
+
+For every pixel and time, correlations measured at different lag times are reduced to one rate
+(a velocity, or a relaxation rate). The analysis of every pixel is done by DSH.DecayRates
+(rate_timetrace()), which also contains the correlation models, their inversion, the fits and
+the Monte-Carlo functions that used to be here: they are still available from this module.
+"""
 import os
 import re
-import bisect
-import functools
 import numpy as np
-import scipy.special as ssp
-from scipy import optimize
-from scipy import stats
 from scipy import ndimage as nd
-import datetime
 import logging
 import time
 import warnings
@@ -17,471 +18,20 @@ from DSH import Config as cf
 from DSH import MIfile as MI
 from DSH import CorrMaps as CM
 from DSH import SharedFunctions as sf
+from DSH import DecayRates as DR
+# Functions moved to DSH.DecayRates, still available here (e.g. RateMaps.g2m1_parab)
+from DSH.DecayRates import (g2m1_parab, g2m1_affine, g2m1_strexp, g2m1_sample,  # noqa: F401
+                            invert_monotonic, invert_strexp, compute_displ_multilag,
+                            fit_rate_corr, fit_strexp_corr,
+                            log_prior_corr, log_likelihood_corr, log_posterior_corr, corr_std_calc)
+from DSH.DecayRates import (_q_displ, _scale_g2m1, _strexp_max_dr, _in_yrange, _finite_mean,  # noqa: F401
+                            _validate_process_options, _validate_yrange)
 
 logger = logging.getLogger(__name__)
 
-def log_prior_corr(param_guess, prior_avg_params, prior_std_params, reg_param):
-    """
-    returns log of prior probability distribution
-    
-    Parameters:
-        param_guess: guess for parameters (array of length N+2):
-                    param_guess[0] will be the guess for d0
-                    param_guess[1] will be the guess for baseline 
-                    param_guess[2:] will be v(t) (array of length N)
-        prior_avg_params: prior average parameters
-        prior_std_params: prior standard deviation on parameters
-        reg_param : regularization parameter penalizing fluctuations on v(t)
-    """
-    if reg_param<=0:
-        res = 0
-    else:
-        v_gradgrad = np.diff(np.diff(param_guess[2:]))
-        res = -reg_param * np.nanmean(np.square(v_gradgrad))/np.nanmean(param_guess[2:])**2
-    if prior_avg_params is not None:
-        chi_square = np.nansum(np.true_divide(np.square(np.subtract(param_guess, prior_avg_params)),\
-                                              np.square(prior_std_params)))
-        constant = np.nansum(np.log(np.true_divide(1.0, np.sqrt(np.multiply(2.0*np.pi,np.square(prior_std_params))))))
-        res += constant - 0.5*chi_square
-    return res
-
-def log_likelihood_corr(param_guess, corr_func, obs_corr, obs_err, lagtimes, dt, q):
-    """
-    returns log of likelihood
-    
-    Parameters:
-        param_guess: guess for parameters (array of length N+2):
-                    param_guess[0] will be the guess for d0
-                    param_guess[1] will be the guess for baseline 
-                    param_guess[2:] will be v(t) (array of length N)
-        corr_func: function to compute correlations from displacements
-        obs_displ: observed g2(t, tau)-1 for M delays tau (matrix M x N)
-        obs_err: uncertainties on correlations (matrix M x N)
-        q: scattering vector (float)
-    """
-    # Displacement matrix
-    cur_corr = corr_func(compute_displ_multilag(param_guess[2:], lagtimes, dt), q, param_guess[0], param_guess[1])
-    # Chi square = Residual/Variance (must use nansum, there are NaNs in the displacement matrix)
-    chi_square = np.nansum(np.true_divide(np.square(np.subtract(cur_corr, obs_corr)), np.square(obs_err)))
-    # This constant is 1/sqrt(2 pi sigma^2), the Gaussian normalization
-    constant = np.nansum(np.log(np.true_divide(1.0, np.sqrt(np.multiply(2.0*np.pi,np.square(obs_err))))))
-    return constant - 0.5*chi_square
-
-def log_posterior_corr(param_guess, corr_func, obs_corr, obs_err, avg_params, std_params, lagtimes, dt, q, reg_param=0):
-    """
-    returns log of posterior probability distribution
-    """
-    return log_prior_corr(param_guess, avg_params, std_params, reg_param) +\
-            log_likelihood_corr(param_guess, corr_func, obs_corr, obs_err, lagtimes, dt, q)
-
-def corr_std_calc(corr, baseline=0.1, rolloff=0.15, exponent=1.0):
-    """Function calculating uncertainty on correlation values
-        To prevent low correlations (more affected by noise on baseline and
-        spontaneous decorrelation) from dominating the signal, which is 
-        only mildly dependent on low correlations, introduce an exponential
-        increase of uncertainties beyond a rolloff correlation
-    """
-    # Need to clip here and there to avoid numerical overflow and runtime warnings
-    corr_clip = np.clip(corr, a_min=1e-6, a_max=1-1e-6)
-    return baseline*np.exp(np.clip(np.power(np.true_divide(rolloff, corr_clip), exponent), a_min=-10, a_max=10))
-
-def compute_displ_multilag(v, lagtimes, dt=1.0):
-    """Compute discrete displacements from a velocity array and a list of lagtimes
-    
-    Parameters
-    ----------
-    v: array of instantaneous velocities (n timepoints, spaced by dt)
-    lagtimes: (int) list of (positive) time delays, in units of dt (m delays)
-    dt: time lag between points
-    
-    Returns
-    -------
-    dx: m x n matrix of finite displacements
-    element [i,j] will be integral of v between j and j+lagtimes[i]
-    if j+lagtimes[i]<len(v), it will be np.nan
-    """
-    res = np.ones((len(lagtimes), len(v)))*np.nan
-    csums = np.cumsum(v)
-    assert lagtimes.ndim==1
-    for i in range(len(lagtimes)):
-        res[i,:-lagtimes[i]] = dt*np.subtract(csums[lagtimes[i]:], csums[:-lagtimes[i]])
-    return res
-
-def _q_displ(displ, q):
-    if (q == 1.0):
-        return displ
-    else:
-        return np.multiply(q, displ)
-
-def _scale_g2m1(g, d0, baseline):
-    """Rescales a correlation model g, equal to 1 at zero displacement and decaying to 0,
-    so that it goes from d0 (zero displacement) to baseline (large displacements)"""
-    return baseline + (d0 - baseline) * g
-
-def g2m1_parab(displ, q, d0=1.0, baseline=0):
-    """Simulates correlation data from given displacements
-        under the assumption of parabolic velocity profile
-
-    Parameters
-    ----------
-    q: scattering vector (float), in units of inverse displacements
-    d0: correlation value limit at zero delay. Lower than 1.0 because of camera noise
-    baseline: baseline for correlation function. Larger than 0.0 because of stray light
-
-    Returns
-    -------
-    baseline + (d0 - baseline) * (pi/4) * |erf(sqrt(-i*q*displ))|^2 / |q*displ|
-    (d0 at zero displacement). The model is even in displ, and decreases monotonically
-    up to q*displ ~ 5.74 (first minimum, where g2-1 ~ 0.082*(d0-baseline) + baseline)
-    """
-    dotpr = _q_displ(displ, q)
-    # NaN displacements (e.g. image pairs beyond the last image) give NaN, without warnings
-    with np.errstate(invalid='ignore', divide='ignore'):
-        g = (np.pi/4)*np.true_divide(np.square(np.abs(ssp.erf(np.sqrt(-1j*dotpr)))),np.abs(dotpr))
-    # Limit for zero displacement (0/0 above)
-    g = np.where(np.equal(dotpr, 0), 1.0, g)
-    return _scale_g2m1(g, d0, baseline)[()]
-
-def g2m1_affine(displ, q, d0=1.0, baseline=0):
-    """Simulates correlation data from given displacements
-        under the assumption of affine velocity profile
-
-    Parameters
-    ----------
-    q: scattering vector (float), in units of inverse displacements
-    d0: correlation value limit at zero delay. Lower than 1.0 because of camera noise
-    baseline: baseline for correlation function. Larger than 0.0 because of stray light
-
-    Returns
-    -------
-    baseline + (d0 - baseline) * [sin(q*displ)/(q*displ)]^2
-    (d0 at zero displacement). The model is even in displ, and decreases monotonically
-    up to q*displ = pi (first zero)
-    """
-    dotpr = _q_displ(displ, q)
-    # np.sinc(x) = sin(pi*x)/(pi*x), and is 1 for x=0
-    return _scale_g2m1(np.square(np.sinc(np.true_divide(dotpr, np.pi))), d0, baseline)
-
-def g2m1_strexp(displ, q, d0=1.0, baseline=0, beta=1.0):
-    """Simulates correlation data from given displacements,
-        for a stretched (beta<1) or compressed (beta>1) exponential decay
-
-    Parameters
-    ----------
-    q: scattering vector (float), in units of inverse displacements
-    d0: correlation value limit at zero delay. Lower than 1.0 because of camera noise
-    baseline: baseline for correlation function. Larger than 0.0 because of stray light
-    beta: stretching exponent (float > 0).
-          beta=1 gives a simple exponential, beta=2 a Gaussian decay
-
-    Returns
-    -------
-    baseline + (d0 - baseline) * exp(-|q*displ|^beta)
-    (same convention as CorrDecay.stretched_exp(), with rel_time = 1/rate).
-    Here displ = rate * tau is the dimensionless "decay" accumulated over a delay tau,
-    and rate is the relaxation rate (or, for beta=2, the width q*sigma_v of a Gaussian
-    distribution of velocities, if q is set). The model is even in displ, and decreases
-    monotonically with |displ|
-    """
-    dotpr = _q_displ(displ, q)
-    return _scale_g2m1(np.exp(-np.power(np.abs(dotpr), beta)), d0, baseline)
-
-def _strexp_max_dr(beta=1.0, min_g2m1=1e-4):
-    # q*displ where exp(-(q*displ)^beta) decays to min_g2m1
-    return np.power(-np.log(min_g2m1), 1.0/beta)
-
-def invert_strexp(data, d0=1.0, baseline=0.0, beta=1.0):
-    """Analytic inversion of g2m1_strexp(): gives q*displ from correlation data
-
-    Parameters
-    ----------
-    data: array of correlation data (g2-1)
-    d0, baseline, beta: parameters of g2m1_strexp()
-
-    Returns
-    -------
-    array of q*displ (>=0), same shape as data.
-    Correlations above d0 give 0, correlations below baseline (and NaNs) give NaN
-    """
-    rel = np.true_divide(np.subtract(data, baseline), d0 - baseline)
-    with np.errstate(invalid='ignore', divide='ignore'):
-        res = np.power(-np.log(np.clip(rel, None, 1.0)), 1.0/beta)
-        res = np.where(rel > 0, res, np.nan)
-    return res[()]
-
-def _corr_model(zProfile='Parabolic', beta=1.0):
-    """Model for correlation data
-
-    Parameters
-    ----------
-    zProfile : 'Parabolic'|'Affine'|'StrExp' (case insensitive)
-    beta : stretching exponent (only used if zProfile=='StrExp')
-
-    Returns
-    -------
-    model : function model(displ, q, d0=1.0, baseline=0) giving g2-1 for given displacements
-    max_dr : q*displ until which the model decreases monotonically
-             (truncated before the first minimum for 'Parabolic' and 'Affine',
-             where g2-1 decays to 1e-4 for 'StrExp')
-    """
-    if (str(zProfile).upper()=='PARABOLIC'):
-        return g2m1_parab, 4.5
-    elif (str(zProfile).upper()=='AFFINE'):
-        return g2m1_affine, 2.55
-    elif (str(zProfile).upper()=='STREXP'):
-        if not beta > 0:
-            raise ValueError('Stretching exponent beta must be positive (' + str(beta) + ' given)')
-        return functools.partial(g2m1_strexp, beta=beta), _strexp_max_dr(beta)
-    else:
-        raise ValueError(str(zProfile) + ' z profile not implemented yet. Available models: Parabolic, Affine, StrExp')
-
-def g2m1_sample(zProfile='Parabolic', q=1.0, d0=1.0, baseline=0.0, sample_dr=None, max_dr=None, step_dr=0.001, beta=1.0):
-    """Generate a lookup table for inverting correlation function
-        to give the dot product q*dr, where q is the scattering vector
-        and dt is the displacement cumulated over time delay tau and
-        projected along q
-        NOTE: by default displacements are sorted in descending order, and truncated so that
-            correlations are increasing monotonically, to use _invert_monotonic
-
-    Parameters
-    ----------
-    zProfile : velocity profile for which correlation have to be modeled
-                available options: Parabolic | Affine | StrExp
-    q: scattering vector (float), in units of inverse displacements
-    d0: correlation value limit at zero delay. Lower than 1.0 because of camera noise
-    baseline: baseline for correlation function. Larger than 0.0 because of stray light
-    sample_dr: if None, displacements will be linearly sampled and a 2D LUT will be returned
-                otherwise, correlations will be computed using sample_dr as input displacements
-                and a 1D result will be returned
-    max_dr: sample until this maximum displacement (only used if sample_dr is None)
-            if None, it will sample until the first correlation minimum
-            (until g2-1 decays to 1e-4 for 'StrExp')
-    step_dr: generate linearly spaced displacement points with this step (only used if sample_dr is None)
-    beta: stretching exponent (only used if zProfile=='StrExp').
-          NOTE: for 'StrExp', invert_strexp() inverts the model analytically, without lookup table
-    """
-    model, def_max_dr = _corr_model(zProfile, beta)
-    if max_dr is None:
-        max_dr = def_max_dr
-    if sample_dr is None:
-        dr_g = np.zeros([2,int(max_dr/step_dr)])
-        dr_g[0] = np.linspace(max_dr, step_dr, num=dr_g.shape[1])
-        dr_g[1] = model(dr_g[0], q, d0, baseline)
-    else:
-        dr_g = model(sample_dr, q, d0, baseline)
-    return dr_g
-
-def invert_monotonic(data, _lut, overflow_to_nan=False):
-    """Invert monotonic function based on a lookup table
-        NOTE: data in the lookup table are supposed to be sorted such that
-        the second column (the y axis) is sorted in ascending order
-    
-    Parameters
-    ----------
-    data: 1D array of correlation to be converted to displacements
-    _lut: lookup table for inversion
-    overflow_to_nan : if true, set all elements outside the LUT range to nan
-    """
-    res = np.ones_like(data)*np.nan
-    xmin, xmax = np.min(_lut[0]), np.max(_lut[0])
-    for i in range(len(data)):
-        if not np.isnan(data[i]):
-            if not (overflow_to_nan and (data[i]<xmin or data[i]>xmax)):
-                index = bisect.bisect_left(_lut[1], data[i])
-                res[i] = _lut[0][min(index, len(_lut[0])-1)]
-    return res
-
-def _corr_inverter(zProfile='Parabolic', beta=1.0):
-    """Returns a function converting an array of correlation data into q*displacements"""
-    if (str(zProfile).upper()=='STREXP'):
-        _corr_model(zProfile, beta) # validates beta
-        return functools.partial(invert_strexp, beta=beta)
-    else:
-        qdr_g = g2m1_sample(zProfile=zProfile)
-        return functools.partial(invert_monotonic, _lut=qdr_g, overflow_to_nan=True)
-
-def _in_yrange(values, yrange):
-    """Boolean array, True where yrange[0] <= values <= yrange[1]
-    yrange: None (no restriction) or [min, max]. min or max can be None (no bound)
-    NaN values are never in range
-    """
-    values = np.asarray(values, dtype=float)
-    res = np.isfinite(values)
-    if yrange is not None:
-        if yrange[0] is not None:
-            res &= values >= yrange[0]
-        if yrange[1] is not None:
-            res &= values <= yrange[1]
-    return res
-
-def _finite_mean(values, default=0.0):
-    """Mean of the finite elements of values (default if there are none)"""
-    values = np.asarray(values, dtype=float)
-    values = values[np.isfinite(values)]
-    if len(values) > 0:
-        return np.mean(values)
-    else:
-        return default
-
-def _validate_process_options(method, fit_corr, fit_yrange):
-    """Checks options of RateMaps.ProcessMultiPixel(): returns method (lowercase) and fit_yrange (validated)"""
-    method = str(method).lower()
-    if method not in ['linfit', 'lstsq', 'lstsq_wint', 'mean']:
-        raise ValueError('Unknown method ' + str(method) + '. Available methods: linfit, lstsq, lstsq_wint, mean')
-    if (fit_corr and method == 'mean'):
-        raise ValueError('method="mean" (average of point-wise slopes of displacements) cannot be used with fit_corr=True')
-    return method, _validate_yrange(fit_yrange)
-
-def _validate_yrange(yrange):
-    if yrange is None:
-        return None
-    try:
-        if len(yrange) != 2:
-            raise ValueError
-    except (TypeError, ValueError):
-        raise ValueError('fit_yrange must be None or a couple of values [min, max] (' + str(yrange) + ' given)')
-    return [None if (v is None or not np.isfinite(v)) else float(v) for v in yrange]
-
-def fit_rate_corr(dt, corr, model, q=1.0, offset=0.0, max_dr=4.5, n_grid=40):
-    """Nonlinear least-squares fit of correlation data at different time delays
-        with the model g2-1 = model(rate * dt + offset, q)
-
-    This is the same model of the linear fit of displacements dr = rate * dt + offset
-    performed by RateMaps on correlations inverted into displacements,
-    but the residuals are minimized on correlations, without inversion
-
-    Parameters
-    ----------
-    dt : 1D array of time delays (signed, if lagtimes are signed)
-    corr : 1D array of correlation data (g2-1), same length as dt
-    model : function model(displ, q) giving correlations from displacements (e.g. g2m1_parab)
-    q : scattering vector (float), in units of inverse displacements
-    offset : float or None. Displacement at zero delay (intercept of the linear model)
-             if None, it will be fitted together with the rate.
-             Otherwise, it will be kept fixed to the given value
-    max_dr : q*displacement until which the model decreases monotonically.
-             The initial guess for the rate is searched among rates giving q*displacements
-             up to max_dr at the shortest (nonzero) delay
-    n_grid : number of rates (log-spaced) tested to find the initial guess
-
-    Returns
-    -------
-    rate : best fit rate (NaN if data are not enough to fit)
-    offset : best fit (or fixed) offset
-    rss : sum of squared residuals
-    rate_err : standard error on the rate, estimated from the Jacobian of the fit
-               (NaN if there are no more data than fit parameters)
-    """
-    dt = np.asarray(dt, dtype=float)
-    corr = np.asarray(corr, dtype=float)
-    valid = np.isfinite(dt) & np.isfinite(corr)
-    dt, corr = dt[valid], corr[valid]
-    fit_offset = offset is None
-    num_params = 2 if fit_offset else 1
-    nonzero_dt = np.abs(dt[dt!=0])
-    if (len(nonzero_dt) == 0 or len(np.unique(dt)) < num_params):
-        return np.nan, (np.nan if fit_offset else offset), np.nan, np.nan
-
-    # Initial guess: best rate on a log-spaced grid (with zero offset if it has to be fitted)
-    b0 = 0.0 if fit_offset else offset
-    grid = (max_dr / (q * np.min(nonzero_dt))) * np.logspace(-4, 0, n_grid)
-    grid_sse = np.nansum(np.square(model(np.add(np.outer(grid, dt), b0), q) - corr), axis=1)
-    p0 = [grid[np.argmin(grid_sse)]]
-    if fit_offset:
-        p0.append(0.0)
-
-    def _residuals(p):
-        return model(p[0] * dt + (p[1] if fit_offset else b0), q) - corr
-
-    # Levenberg-Marquardt (MINPACK). NOTE: optimize.least_squares(method='lm') gives the same
-    # result, but its overhead makes it ~3 times slower on these small problems
-    popt, cov_x, infodict, _, ier = optimize.leastsq(_residuals, p0, full_output=True)
-    if ier not in [1, 2, 3, 4]:
-        return np.nan, (np.nan if fit_offset else offset), np.nan, np.nan
-    rate = popt[0]
-    fit_b = popt[1] if fit_offset else offset
-    rss = np.sum(np.square(infodict['fvec']))
-    # model(rate*dt+offset) == model(-rate*dt-offset): report the solution with a positive rate
-    if (rate < 0 and (fit_offset or offset == 0)):
-        rate, fit_b = -rate, -fit_b
-
-    if (len(corr) > num_params and cov_x is not None):
-        rate_err = np.sqrt(cov_x[0,0] * rss / (len(corr) - num_params))
-    else:
-        rate_err = np.nan
-    return rate, fit_b, rss, rate_err
-
-def fit_strexp_corr(dt, corr, q=1.0, beta_bounds=(0.2, 4.0), d0=1.0, baseline=0.0, rate_guess=None, beta_guess=None):
-    """Fits correlation data with a stretched or compressed exponential, finding both the rate and the exponent:
-        g2-1 = g2m1_strexp(rate*dt, q, d0, baseline, beta) = baseline + (d0-baseline) * exp(-|q*rate*dt|^beta)
-
-    Nonlinear least squares (scipy.optimize.least_squares), with beta restricted to beta_bounds.
-    To fit the rate with a known exponent, use fit_rate_corr() with model=functools.partial(g2m1_strexp, beta=beta),
-    or RateMaps(..., z_profile='StrExp', beta=beta) with fit_corr=True
-
-    Parameters
-    ----------
-    dt : 1D array of time delays (their sign is ignored)
-    corr : 1D array of correlation data (g2-1), same length as dt. NaNs are ignored
-    q : scattering vector (float). With q=1 (default), rate is the relaxation rate 1/tau_c
-    beta_bounds : [min, max] bounds for the exponent beta. Default: [0.2, 4]
-    d0, baseline : correlation at zero delay and at long delays (kept fixed)
-    rate_guess, beta_guess : initial guesses for the fit. If None, they are estimated from a linear fit
-                of log(-log(g)) as a function of log(dt), with g = (corr-baseline)/(d0-baseline):
-                for a stretched exponential, the slope is beta and the intercept beta*log(q*rate)
-
-    Returns
-    -------
-    rate : best fit rate (NaN if data are not enough: at least 2 different nonzero delays are needed)
-    beta : best fit exponent (it can be on one of the bounds)
-    rss : sum of squared residuals
-    rate_err, beta_err : standard errors, estimated from the Jacobian of the fit
-                (NaN if there are no more data than the 2 fit parameters)
-    """
-    beta_bounds = [float(b) for b in beta_bounds]
-    if not (len(beta_bounds) == 2 and 0 < beta_bounds[0] < beta_bounds[1]):
-        raise ValueError('beta_bounds must be [min, max], with 0 < min < max (' + str(beta_bounds) + ' given)')
-    dt = np.abs(np.asarray(dt, dtype=float))
-    corr = np.asarray(corr, dtype=float)
-    valid = np.isfinite(dt) & np.isfinite(corr)
-    dt, corr = dt[valid], corr[valid]
-    nan_res = (np.nan, np.nan, np.nan, np.nan, np.nan)
-    if len(np.unique(dt[dt > 0])) < 2:
-        return nan_res
-
-    # Initial guess: linear fit of log(-log g) vs log(dt), on data that can be linearized
-    if (rate_guess is None or beta_guess is None):
-        g = (corr - baseline) / (d0 - baseline)
-        lin = (dt > 0) & (g > 0) & (g < 1)
-        slope, intercept = np.nan, np.nan
-        if len(np.unique(dt[lin])) >= 2:
-            slope, intercept = np.polyfit(np.log(dt[lin]), np.log(-np.log(g[lin])), 1)
-        if beta_guess is None:
-            beta_guess = slope if (np.isfinite(slope) and slope > 0) else 1.0
-        if rate_guess is None:
-            if (np.isfinite(slope) and slope > 0):
-                rate_guess = np.exp(intercept / slope) / q
-            elif np.any(lin):
-                rate_guess = np.median(np.power(-np.log(g[lin]), 1.0 / np.clip(beta_guess, *beta_bounds)) / (q * dt[lin]))
-            else:
-                rate_guess = 1.0 / (q * np.median(dt[dt > 0]))
-    beta_guess = float(np.clip(beta_guess, *beta_bounds))
-    rate_guess = float(rate_guess) if (np.isfinite(rate_guess) and rate_guess > 0) else 1.0 / (q * np.median(dt[dt > 0]))
-
-    def _residuals(p):
-        return g2m1_strexp(p[0] * dt, q, d0, baseline, beta=p[1]) - corr
-
-    fit_res = optimize.least_squares(_residuals, [rate_guess, beta_guess], bounds=([0, beta_bounds[0]], [np.inf, beta_bounds[1]]),
-                                     x_scale='jac', method='trf')
-    if not fit_res.success:
-        return nan_res
-    rate, beta = fit_res.x
-    rss = np.sum(np.square(fit_res.fun))
-    rate_err, beta_err = np.nan, np.nan
-    if len(corr) > 2:
-        cov = np.linalg.pinv(np.dot(fit_res.jac.T, fit_res.jac)) * rss / (len(corr) - 2)
-        rate_err, beta_err = np.sqrt(np.diag(cov))
-    return rate, beta, rss, rate_err, beta_err
+# Former names of DecayRates.corr_model() and DecayRates.corr_inverter()
+_corr_model = DR.corr_model
+_corr_inverter = DR.corr_inverter
 
 def NearestReplace(data, invalid=None):
     """
@@ -1001,7 +551,7 @@ class RateMaps():
     def ProcessMultiPixel(self, pxLoc, readConsecutive=1, tRange=None, signed_lags=False, symm_only=False, consec_only=True,\
                           max_holes=0, mask_opening=None, conservative_cutoff=0.3, generous_cutoff=0.15,\
                           method='lstsq', simpleOut=True, corrTT=None, fit_corr=False, fit_yrange=None):
-        """Computes rate(t) (e.g. velocity) for one or more pixels
+        """Computes rate(t) (e.g. velocity) for one or more pixels, with DecayRates.rate_timetrace()
 
         For every time, correlations at different lag times are reduced to one rate.
         By default (fit_corr=False), correlations are converted into displacements dr (inverting
@@ -1074,151 +624,30 @@ class RateMaps():
         if tRange is None:
             tRange = self.tRange
 
-        # Load correlation data. Set central row (d0) to ones and set zero correlations to NaN
+        # Load correlation data, with both signs of the time delays (zero delay in the central row)
         if corrTT is None:
-            corr_data, _, lagList, lagFlip = self.corr_maps.GetCorrTimetrace(pxLoc, zRange=tRange, lagFlip='BOTH',\
+            corr_data, _, lagList, lagFlip = self.corr_maps.GetCorrTimetrace(pxLoc, zRange=tRange, lagFlip='BOTH',
                                                           returnCoords=True, squeezeResult=False, readConsecutive=readConsecutive, skipGet=True)
         else:
             corr_data, _, lagList, lagFlip = corrTT[0], corrTT[1], corrTT[2], corrTT[3]
 
-
-        lagList = np.asarray(lagList)
-        lagFlip = np.broadcast_to(np.asarray(lagFlip, dtype=bool), lagList.shape)
         # Lagtimes are in image units
         lag_dt = 1.0/self._imgFPS
-        # Zero lag: flipped lags come first (descending), then the others (ascending, from 0).
-        # Correlation maps without lag 0 (d0 not saved, or not coarse-grained) get it here
-        zero_pos = np.flatnonzero(lagList == 0)
-        if len(zero_pos) > 0:
-            zero_lidx = int(zero_pos[0])
-        else:
-            zero_lidx = int(np.count_nonzero(lagFlip))
-            corr_data = np.insert(corr_data, zero_lidx, 1.0, axis=1)
-            lagList = np.insert(lagList, zero_lidx, 0)
-            lagFlip = np.insert(lagFlip, zero_lidx, False)
-        corr_data[:,zero_lidx,:] = np.ones_like(corr_data[:,0,:])
-        corr_data[np.where(corr_data==0)]=np.nan
-        if signed_lags:
-            lagsign = np.ones_like(lagList, dtype=np.int8)
-            lagsign[lagFlip]=-1
-
-        # Prepare memory
-        if fit_corr:
-            corr_model, model_max_dr = _corr_model(self.zProfile, self.beta)
-            fit_offset = method in ['linfit', 'lstsq_wint']
-        else:
-            corr_to_qdr = _corr_inverter(self.zProfile, self.beta)
-        vel = np.zeros((corr_data.shape[0], corr_data.shape[2]))
-        # Intercepts are also needed to fit points with a single lagtime (method=='linfit')
-        interc = np.zeros_like(vel)
-
-        if simpleOut:
-            fiterr, use_mask = None, None
-        else:
-            fiterr = np.zeros_like(vel)
-            use_mask = np.empty_like(corr_data, dtype=bool)
-
-        for pidx in range(vel.shape[0]):
-
-            if simpleOut:
-                cur_use_mask = np.empty_like(corr_data[0], dtype=bool)
-            else:
-                cur_use_mask = use_mask[pidx]
-
-            for tidx in range(vel.shape[1]):
-
-                # Fine tune selection of lags to include
-                cur_corr = corr_data[pidx,:,tidx]
-                cur_try_mask = cur_corr > conservative_cutoff
-                cur_use_mask[:,tidx] = self._tunemask_pixel(cur_try_mask, zero_lidx, mask_opening, consec_only, max_holes,\
-                                                            symm_only, signed_lags, corrdata=cur_corr, generous_cutoff=generous_cutoff)
-                # NOTE: cur_mask is a view: changes are saved in use_mask too
-                cur_mask = cur_use_mask[:,tidx]
-
-                # Data to be fitted: correlations or displacements (unsigned)
-                if fit_corr:
-                    cur_y = cur_corr
-                else:
-                    cur_y = np.full(cur_corr.shape, np.nan)
-                    cur_y[cur_mask] = np.true_divide(corr_to_qdr(cur_corr[cur_mask]), self.qValue)
-                # Discard data that could not be inverted, or out of fit_yrange
-                cur_mask &= _in_yrange(cur_y, fit_yrange)
-
-                cur_dt = lagList[cur_mask] * lag_dt
-                cur_y = cur_y[cur_mask]
-                if signed_lags:
-                    cur_dt = np.multiply(cur_dt, lagsign[cur_mask])
-
-                if fit_corr:
-                    # Nonlinear fit of correlations
-                    if not fit_offset:
-                        fix_offset = 0.0
-                    elif (len(np.unique(cur_dt)) < 2):
-                        # Not enough lags to fit the offset: as for method=='linfit',
-                        # use the average of the offsets fitted at previous times
-                        fix_offset = _finite_mean(interc[pidx,:tidx], default=0.0)
-                    else:
-                        fix_offset = None
-                    slope, intercept, rss, slope_err = fit_rate_corr(cur_dt, cur_y, corr_model, q=self.qValue,\
-                                                                     offset=fix_offset, max_dr=model_max_dr)
-                    if method=='linfit':
-                        std_err = slope_err
-                    else:
-                        std_err = rss
-                else:
-                    # Linear fit of displacements
-                    cur_dr = cur_y
-                    if signed_lags:
-                        cur_dr = np.multiply(cur_dr, lagsign[cur_mask])
-
-                    if (np.count_nonzero(cur_dt) == 0):
-                        # No data at nonzero lag: rate cannot be determined
-                        slope, intercept, std_err = np.nan, np.nan, np.nan
-                    elif method=='linfit':
-                        if (np.max(cur_dt)==np.min(cur_dt)):
-                            intercept = _finite_mean(interc[pidx,:tidx], default=0.0)
-                            slope = (np.nanmean(cur_dr)-intercept)*1.0/cur_dt[0]
-                            std_err = np.nan
-                        else:
-                            slope, intercept, _, _, std_err = stats.linregress(cur_dt, cur_dr)
-                    elif method=='lstsq':
-                        # lstsq returns the slope as a 1-element array: assigning it to vel[pidx,tidx]
-                        # was deprecated in NumPy 1.25, and fails with recent versions (e.g. 2.5)
-                        coeffs, residuals, _, _ = np.linalg.lstsq(cur_dt[:,np.newaxis], cur_dr, rcond=None)
-                        slope = coeffs[0]
-                        intercept = 0
-                        if len(residuals) > 0:
-                            std_err = residuals[0]
-                        else:
-                            std_err = np.nan
-                    elif method=='lstsq_wint':
-                        matrix, residuals, _, _ = np.linalg.lstsq(np.vstack([cur_dt, np.ones(len(cur_dt))]).T, cur_dr, rcond=None)
-                        slope = matrix[0]
-                        intercept = matrix[1]
-                        if len(residuals) > 0:
-                            std_err = residuals[0]
-                        else:
-                            std_err = np.nan
-                    else:
-                        # Point-wise slopes are not defined at zero delay
-                        nonzero_dt = cur_dt != 0
-                        cur_slopes = np.true_divide(cur_dr[nonzero_dt], cur_dt[nonzero_dt])
-                        slope = np.nanmean(cur_slopes)
-                        intercept = 0
-                        if simpleOut:
-                            std_err = np.nan
-                        else:
-                            std_err = np.nanstd(cur_slopes)
-
-                # Save result
-                vel[pidx,tidx] = slope
-                interc[pidx,tidx] = intercept
-                if not simpleOut:
-                    fiterr[pidx,tidx] = std_err
+        res = [DR.rate_timetrace(corr_data[pidx], lagList, dt=lag_dt, lag_flip=lagFlip, z_profile=self.zProfile, q=self.qValue,
+                                 beta=self.beta, signed_lags=signed_lags, symm_only=symm_only, consec_only=consec_only,
+                                 max_holes=max_holes, mask_opening=mask_opening, conservative_cutoff=conservative_cutoff,
+                                 generous_cutoff=generous_cutoff, method=method, fit_corr=fit_corr, fit_yrange=fit_yrange,
+                                 full_output=True)
+               for pidx in range(corr_data.shape[0])]
+        vel = np.array([r[0] for r in res]).reshape((corr_data.shape[0], corr_data.shape[2]))
 
         if simpleOut:
             return vel
         else:
+            interc = np.array([r[1] for r in res]).reshape(vel.shape)
+            fiterr = np.array([r[2] for r in res]).reshape(vel.shape)
+            # [pixel, lag, time]: rate_timetrace() adds the zero lag if the correlation maps have none
+            use_mask = np.array([r[3] for r in res], dtype=bool)
             return vel, interc, fiterr, use_mask
 
     def ProcessSinglePixel(self, pxLoc, tRange=None, signed_lags=False, symm_only=False, consec_only=True,\
@@ -1244,6 +673,7 @@ class RateMaps():
     def MCsamplePixel(self, pxLoc, tRange, lagTimes, dt, velPrior, corrPrior, initGaussBall, nwalkers, nsteps=1000,\
                              corrStdfunc=corr_std_calc, corrStdfuncParams={}, regParam=0.0):
         """Sample posterior landscape for one single pixel using Markov Chain Monte Carlo sampler
+        (DecayRates.mc_sample_rates(), with the model of this object). UNDER DEVELOPMENT
         
         Parameters
         ----------
@@ -1270,29 +700,16 @@ class RateMaps():
         sampler chain: 3D array with shape ()
         """
         
-        emcee = sf.ImportOptional('emcee', 'emcee', 'mcmc', 'RateMaps.MCsamplePixel()')
-        
+        sf.ImportOptional('emcee', 'emcee', 'mcmc', 'RateMaps.MCsamplePixel()')
+
         if (dt <= 0):
             dt = self.corr_maps.imgRange[2]/self.GetFPS()
-        
-        corrTimetrace = self.corr_maps.GetCorrTimetrace(pxLoc, zRange=tRange, lagList=lagTimes, lagFlip=False, returnCoords=False, squeezeResult=True)
-        stdTimetrace = corrStdfunc(corrTimetrace, **corrStdfuncParams)
-            
-        prior_avg_params = np.asarray(corrPrior[0] + velPrior[0].tolist())
-        prior_std_params = np.asarray(corrPrior[1] + velPrior[1].tolist())
-        starting_positions = (1 + initGaussBall * np.random.randn(nwalkers, len(prior_avg_params))) * prior_avg_params
-        
-        # set up the sampler object
-        sampler_corr = emcee.EnsembleSampler(nwalkers, len(prior_avg_params), log_posterior_corr,\
-                                        args=(g2m1_parab, corrTimetrace, stdTimetrace, prior_avg_params, prior_std_params,\
-                                              lagTimes, dt, self.qValue, regParam))
-        # run the sampler
-        sampler_corr.run_mcmc(starting_positions, nsteps)
-        
-        # return MCMC
-        return sampler_corr.chain
 
-        
+        corrTimetrace = self.corr_maps.GetCorrTimetrace(pxLoc, zRange=tRange, lagList=lagTimes, lagFlip=False, returnCoords=False, squeezeResult=True)
+        return DR.mc_sample_rates(corrTimetrace, lagTimes, dt, velPrior, corrPrior, initGaussBall, nwalkers, nsteps=nsteps,
+                                  z_profile=self.zProfile, q=self.qValue, beta=self.beta, corr_std_func=corrStdfunc,
+                                  corr_std_params=corrStdfuncParams, reg_param=regParam)
+
     def _load_metadata_from_corr(self, lock=None, force_reload=False):
         
         sf.LockAcquire(lock)
@@ -1336,80 +753,11 @@ class RateMaps():
         sf.LockRelease(lock)
     
     
-    def _tunemask_pixel(self, try_mask, lagzero_idx, mask_opening, consec_only, max_holes, symm_only, signed_lags,\
+    def _tunemask_pixel(self, try_mask, lagzero_idx, mask_opening, consec_only, max_holes, symm_only, signed_lags,
                         corrdata=None, generous_cutoff=0.0):
-        """Tunes mask for pixel-by-pixel linear fit
-        
-        Parameters
-        ----------
-        try_mask : 1D boolean array. First guess for the mask
-        lagzero_idx : index of zero lag (separating positive from negative time delays)
-        corrdata : 1D float array, optional. Array of correlation data
-                    it is used if final mask is too short, to slightly relax the correlation threshold
-                    
-        Returns
-        -------
-        use_mask : 1D boolean array. Mask to be used for linear fit
-        """
-        temp_mask = np.asarray(try_mask, dtype=bool)
-        #print('....DEBUG: input mask has shape' + str(temp_mask.shape))
-        if (mask_opening is not None and np.count_nonzero(try_mask) > 2):
-            for cur_open_range in range(mask_opening, 2, -1):
-                # remove thresholding noise by removing N-lag-wide unmasked domains
-                cur_mask_denoise = nd.binary_opening(try_mask, structure=np.ones(cur_open_range))
-                if (np.count_nonzero(try_mask) > 2):
-                    temp_mask = cur_mask_denoise
-                    break
-        if consec_only:
-            use_mask = np.zeros(len(temp_mask), dtype=bool)
-            cur_hole = 0
-            for ilag_pos in range(lagzero_idx+1, len(temp_mask)):
-                if temp_mask[ilag_pos]:
-                    use_mask[ilag_pos] = True
-                    cur_hole = 0
-                else:
-                    cur_hole += 1
-                if (cur_hole > max_holes):
-                    break
-            cur_hole = 0
-            for ilag_neg in range(lagzero_idx, -1, -1):
-                if temp_mask[ilag_neg]:
-                    use_mask[ilag_neg] = True
-                    cur_hole = 0
-                else:
-                    cur_hole += 1
-                if (cur_hole > max_holes):
-                    break
-        else:
-            use_mask = temp_mask
-        
-        if symm_only:
-            for ilag_relpos in range(1, len(temp_mask)-lagzero_idx):
-                if ilag_relpos>lagzero_idx:
-                    use_mask[lagzero_idx+ilag_relpos] = False
-                else:
-                    cur_both = (use_mask[lagzero_idx+ilag_relpos] and use_mask[lagzero_idx-ilag_relpos])
-                    use_mask[lagzero_idx+ilag_relpos] = cur_both
-                    use_mask[lagzero_idx-ilag_relpos] = cur_both
-
-        # Only use zero lag correlation when dealing with signed lagtimes
-        use_mask[lagzero_idx] = signed_lags
-            
-        if (np.count_nonzero(use_mask) <= 1):
-            use_mask[lagzero_idx] = True
-            # Eventually use correlation data, if available
-            if corrdata is not None:
-                # If there are not enough useful correlation values, 
-                # check if the first available lagtimes can be used at least with a generous cutoff
-                # If they are, use them, otherwise just set that cell to nan
-                if (lagzero_idx+1 < len(try_mask)):
-                    if (corrdata[lagzero_idx+1] > generous_cutoff):
-                        use_mask[lagzero_idx+1] = True
-                if (lagzero_idx > 0):
-                    if (corrdata[lagzero_idx-1] > generous_cutoff):
-                        use_mask[lagzero_idx-1] = True
-        
-        return use_mask
+        """Tunes mask for pixel-by-pixel linear fit: see DecayRates.tune_lag_mask()"""
+        return DR.tune_lag_mask(try_mask, lagzero_idx, mask_opening, consec_only, max_holes, symm_only, signed_lags,
+                                corrdata=corrdata, generous_cutoff=generous_cutoff)
 
 
     def GetMIfile(self, name_prefix='_rateMap', raise_exception=True):
@@ -1569,7 +917,7 @@ class RateMaps():
                     
                 prior_avg_params = np.asarray(corrPrior[0] + vel_prior.tolist())
                 prior_std_params = np.asarray(corrPrior[1] + vel_std.tolist())
-                starting_positions = (1 + initGaussBall * np.random.randn(nwalkers, len(prior_avg_params))) * prior_avg_params
+                starting_positions = DR.mc_start_positions(prior_avg_params, prior_std_params, initGaussBall, nwalkers)
                 
                 # set up the sampler object
                 sampler_corr = emcee.EnsembleSampler(nwalkers, len(prior_avg_params), log_posterior_corr,\
@@ -1716,211 +1064,3 @@ class RateMaps():
                 for axidx in range(len(axis)):
                     out_prefix = cur_prefix + '_grad' + str(axis[axidx])
                     MI.MIfile(os.path.join(self.outFolder, out_prefix+'.dat'), cur_mifile.GetMetadata()).WriteData(map_gradients[axidx])
-            
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    def Compute_OLD(self, tRange=None, file_suffix='', silent=True, return_err=False):
-        """Computes velocity maps
-        
-        Parameters
-        ----------
-        tRange : time range. If None, self.tRange will be used. Use None for single process computation
-                Set it to subset of total images for multiprocess computation
-        file_suffix : suffix to be appended to filename to differentiate output from multiple processes
-        silent : bool. If set to False, procedure will print to output every time steps it goes through. 
-                otherwise, it will run silently
-        return_err : bool. if True, return mean squred error on the fit
-                
-        Returns
-        -------
-        res_3D : 3D velocity map
-        """
-        
-        raise ValueError('THIS FUNCTION HAS KNOWN BUGS TO BE FIXED ACCORDING TO ProcessSinglePixel')
-
-        if not silent:
-            start_time = time.time()
-            print('Computing velocity maps:')
-            cur_progperc = 0
-            prog_update = 10
-        
-        if not self._loaded_metadata:
-            self._load_metadata_from_corr()
-        
-        _MapShape = self.MapShape
-        if (tRange is None):
-            tRange = self.tRange
-        else:
-            tRange = self.cmap_mifiles[1].Validate_zRange(tRange)
-            if (self.mapMetaData.HasOption('MIfile', 'fps')):
-                self.mapMetaData.Set('MIfile', 'fps', str(self.GetFPS() * 1.0/self.tRange[2]))
-        if (tRange is None):
-            corrFrameIdx_list = list(range(self.MapShape[0]))
-        else:
-            corrFrameIdx_list = list(range(*tRange))
-        _MapShape[0] = len(corrFrameIdx_list)
-        
-        self.ExportConfig(os.path.join(self.outFolder, 'RateMapsConfig' + str(file_suffix) + '.ini'))
-
-        # Prepare memory
-        qdr_g = g2m1_sample(zProfile=self.zProfile)
-        vmap = np.zeros(_MapShape)
-        write_vmap = MI.MIfile(os.path.join(self.outFolder, '_rateMap' + str(file_suffix) + '.dat'), self.GetMetadata())
-        if return_err:
-            verr = np.zeros(_MapShape)
-            write_verr = MI.MIfile(os.path.join(self.outFolder, '_vErr' + str(file_suffix) + '.dat'), self.GetMetadata())
-            
-        for tidx in range(_MapShape[0]):
-            
-            #corrframe_idx = corrFrameIdx_list[tidx]
-            
-            # find compatible lag indexes
-            lag_idxs = []  # index of lag in all_lagtimes list
-            t1_idxs = []   # tidx if tidx is t1, tidx-lag if tidx is t2
-            sign_list = [] # +1 if tidx is t1, -1 if tidx is t2
-            # From largest to smallest, 0 excluded
-            for lidx in range(len(self.lagTimes)-1, 0, -1):
-                if (self.lagTimes[lidx] <= corrFrameIdx_list[tidx]):
-                    bln_add = True
-                    if (self.lagRange is not None):
-                        bln_add = (-1.0*self.lagTimes[lidx] >= self.lagRange[0])
-                    if bln_add:
-                        t1_idxs.append(corrFrameIdx_list[tidx]-self.lagTimes[lidx])
-                        lag_idxs.append(lidx)
-                        sign_list.append(-1)
-            # From smallest to largest, 0 included
-            for lidx in range(len(self.lagTimes)):
-                bln_add = True
-                if (self.lagRange is not None):
-                    bln_add = (self.lagTimes[lidx] <= self.lagRange[1])
-                if bln_add:
-                    t1_idxs.append(corrFrameIdx_list[tidx])
-                    lag_idxs.append(lidx)
-                    sign_list.append(1)
-            
-            # Populate arrays
-            cur_cmaps = np.ones([len(lag_idxs), self.ImageHeight(), self.ImageWidth()])
-            cur_lags = np.zeros_like(cur_cmaps)
-            cur_signs = np.ones_like(cur_cmaps, dtype=np.int8)
-            zero_lidx = -1
-            for lidx in range(len(lag_idxs)):
-                if (lag_idxs[lidx] > 0):
-                    cur_cmaps[lidx] = self.cmap_mifiles[lag_idxs[lidx]].GetImage(t1_idxs[lidx])
-                    cur_lags[lidx] = np.ones([self.ImageHeight(), self.ImageWidth()])*self.lagTimes[lag_idxs[lidx]]*1.0/self.GetFPS()
-                    cur_signs[lidx] = np.multiply(cur_signs[lidx], sign_list[lidx])
-                else:
-                    # if lag_idxs[lidx]==0, keep correlations equal to ones and lags equal to zero
-                    # just memorize what this index is
-                    zero_lidx = lidx
-            cur_mask = cur_cmaps > self.conservative_cutoff
-            
-            
-            for ridx in range(self.ImageHeight()):
-                for cidx in range(self.ImageWidth()):
-                    cur_try_mask = cur_mask[:,ridx,cidx]
-                    if (self.maskOpening is not None and np.count_nonzero(cur_try_mask) > 2):
-                        for cur_open_range in range(self.maskOpening, 2, -1):
-                            # remove thresholding noise by removing N-lag-wide unmasked domains
-                            cur_mask_denoise = nd.binary_opening(cur_try_mask, structure=np.ones(cur_open_range))
-                            if (np.count_nonzero(cur_try_mask) > 2):
-                                cur_use_mask = cur_mask_denoise
-                                break
-                    if self.consecOnly:
-                        cur_use_mask = np.zeros(len(lag_idxs), dtype=bool)
-                        cur_hole = 0
-                        for ilag_pos in range(zero_lidx+1, len(lag_idxs)):
-                            if cur_try_mask[ilag_pos]:
-                                cur_use_mask[ilag_pos] = True
-                                cur_hole = 0
-                            else:
-                                cur_hole = cur_hole + 1
-                            if (cur_hole > self.maxHoles):
-                                break
-                        cur_hole = 0
-                        for ilag_neg in range(zero_lidx, -1, -1):
-                            if cur_try_mask[ilag_neg]:
-                                cur_use_mask[ilag_neg] = True
-                                cur_hole = 0
-                            else:
-                                cur_hole = cur_hole + 1
-                            if (cur_hole > self.maxHoles):
-                                break
-                    else:
-                        cur_use_mask = cur_try_mask
-
-                    # Only use zero lag correlation when dealing with signed lagtimes
-                    cur_use_mask[zero_lidx] = self.signedLags
-                        
-                    num_nonmasked = np.count_nonzero(cur_use_mask)
-                    if (num_nonmasked <= 1):
-                        cur_use_mask[zero_lidx] = True
-                        # If there are not enough useful correlation values, 
-                        # check if the first available lagtimes can be used at least with a generous cutoff
-                        # If they are, use them, otherwise just set that cell to nan
-                        if (zero_lidx+1 < len(lag_idxs)):
-                            if (cur_cmaps[zero_lidx+1,ridx,cidx] > self.generous_cutoff):
-                                cur_use_mask[zero_lidx+1] = True
-                        if (zero_lidx > 0):
-                            if (cur_cmaps[zero_lidx-1,ridx,cidx] > self.generous_cutoff):
-                                cur_use_mask[zero_lidx-1] = True
-                        num_nonmasked = np.count_nonzero(cur_use_mask)
-                        
-                    if (num_nonmasked > 1):
-                        cur_data = cur_cmaps[:,ridx,cidx][cur_use_mask]
-                        if self.signedLags:
-                            cur_signs_1d = cur_signs[:,ridx,cidx][cur_use_mask]
-                            cur_dt = np.multiply(cur_lags[:,ridx,cidx][cur_use_mask], cur_signs_1d)
-                            cur_dr = np.multiply(np.true_divide(invert_monotonic(cur_data, qdr_g), self.qValue), cur_signs_1d)
-                            slope, intercept, r_value, p_value, std_err = stats.linregress(cur_dt, cur_dr)
-                        else:
-                            cur_dt = cur_lags[:,ridx,cidx][cur_use_mask]
-                            cur_dr = np.true_divide(invert_monotonic(cur_data, qdr_g), self.qValue)
-                            # Here there is the possibility to have only 2 datapoints with the same dt. We need to address that case
-                            if (num_nonmasked == 2):
-                                if (np.max(cur_dt)==np.min(cur_dt)):
-                                    slope = np.mean(cur_dr) * 1.0 / cur_dt[0]
-                                    intercept, r_value, p_value, std_err = np.nan, np.nan, np.nan, np.nan
-                                else:
-                                    slope, intercept, r_value, p_value, std_err = stats.linregress(cur_dt, cur_dr)
-                            else:
-                                slope, intercept, r_value, p_value, std_err = stats.linregress(cur_dt, cur_dr)
-                    else:
-                        slope, std_err = np.nan, np.nan
-                        
-                    vmap[tidx,ridx,cidx] = slope
-                    if return_err:
-                        verr[tidx,ridx,cidx] = std_err
-
-            write_vmap.WriteData(vmap[tidx], closeAfter=False)
-            if return_err:
-                write_verr.WriteData(verr[tidx], closeAfter=False)
-
-            if not silent:
-                cur_p = (tidx+1)*100/_MapShape[0]
-                if (cur_p > cur_progperc+prog_update):
-                    cur_progperc = cur_progperc+prog_update
-                    print('   {0}% completed...'.format(cur_progperc))
-        
-        if not silent:
-            print('Procedure completed in {0:.1f} seconds!'.format(time.time()-start_time))
-            
-        if return_err:
-            return vmap, verr
-        else:
-            return vmap

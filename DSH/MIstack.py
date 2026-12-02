@@ -38,61 +38,6 @@ def LoadFolder(mi_folder, config_fname, config_section='MIfile', mi_prefix='', m
     return mi_stack
 
 
-def LoadMerged(mi_fname, metadata_fname=None, open_mifiles=True, stack_type='tau'):
-    """Loads a merged binary file, written by Export() or MIstack.CoarseGrain() with merge=True, as a MIstack
-
-    The file holds a 4D array [n_lags, n_images, height, width]: the 'MIfile' section of its metadata
-    has 'stack_shape' (this 4D shape) and 'idx_list' (the lag index of each element along axis 0).
-    Every lag index is read by its own MIfile object, starting from its own position in the file,
-    so that the MIstack works as one loaded from separate files with LoadFolder()
-
-    Parameters
-    ----------
-    mi_fname       : filename of the merged binary file
-    metadata_fname : filename of its metadata. If None, <mi_fname without extension>_metadata.ini
-                     (the name used by MIstack.CoarseGrain(merge=True))
-    open_mifiles   : if True, open all MIfiles for reading
-    stack_type     : {'tau','t'}, sets MIstack.StackType
-
-    Returns
-    -------
-    MIstack with one MIfile per lag index (IdxList: lag indexes, in ascending order),
-    each with shape [n_images, height, width]
-    """
-    if metadata_fname is None:
-        metadata_fname = os.path.splitext(mi_fname)[0] + '_metadata.ini'
-    assert os.path.isfile(mi_fname), 'Merged MIfile ' + str(mi_fname) + ' not found'
-    assert os.path.isfile(metadata_fname), 'Metadata file ' + str(metadata_fname) + ' not found'
-    config = cf.LoadMetadata(metadata_fname, SectionName='MIfile')
-    stack_shape = config.Get('MIfile', 'stack_shape', None, int)
-    idx_list = config.Get('MIfile', 'idx_list', None, int)
-    if (stack_shape is None or idx_list is None or len(stack_shape) != 4 or len(idx_list) != stack_shape[0]):
-        raise ValueError('{0} does not describe a merged file: its [MIfile] section needs stack_shape '
-                         '([n_lags, n_images, height, width]) and idx_list (n_lags lag indexes). '
-                         'Found: stack_shape={1}, idx_list={2}'.format(metadata_fname, stack_shape, idx_list))
-
-    # Metadata of one lag index, without the keys that describe the merged file
-    lag_meta = config.ToDict(section='MIfile')
-    for key in ['stack_shape', 'idx_list']:
-        lag_meta.pop(key)
-    lag_meta['shape'] = stack_shape[1:]
-    hdr_len = config.Get('MIfile', 'hdr_len', 0, int)
-    gap_bytes = config.Get('MIfile', 'gap_bytes', 0, int)
-    px_depth = MI._data_depth[config.Get('MIfile', 'px_format', 'B', str)]
-    # Lag indexes are concatenated along z: a gap follows every image, also the last one of each lag index
-    bytes_per_lag = stack_shape[1] * (stack_shape[2] * stack_shape[3] * px_depth + gap_bytes)
-
-    mi_stack = MIstack(MIfiles=[], MetaData=lag_meta, MetaDataSection='MIfile', Load=True, StackType=stack_type)
-    for pos, idx in sorted(enumerate(idx_list), key=lambda p: p[1]):
-        mi_stack.IdxList.append(int(idx))
-        mi_stack.MIfiles.append(MI.MIfile(mi_fname, dict(lag_meta, hdr_len=hdr_len + pos * bytes_per_lag)))
-        if open_mifiles:
-            mi_stack.MIfiles[-1].OpenForReading()
-    mi_stack._loaded = True
-    return mi_stack
-
-
-
 def _SelectLagIndexes(stack, idx_list=None, excludeIdxs=[]):
     """Sorted list of valid lag indexes of a stack, restricted to idx_list and without excludeIdxs.
  
@@ -147,7 +92,7 @@ def Export(mi_path, metadata_filename, stack=None, data=None, idx_list=None,
             shape [n_lags, n_images, height, width]. Its metadata 'shape' is
             [n_lags*n_images, height, width], and two extra keys are saved in
             the MIfile section: 'stack_shape' (the 4D shape) and 'idx_list' (the lag indexes).
-            The merged file can be loaded as a MIstack with LoadMerged()
+            The merged file is loaded as an MIstack by MIstack(mi_path, metadata_filename, Load=True)
     metadata : (optional) dict of entries that override the automatically generated
             ones in the 'MIfile' section of the metadata (e.g. 'fps', 'px_size', 'px_format')
     extra_sections : (optional) dict {section_name : dict}. Each entry is added to the
@@ -247,9 +192,21 @@ class MIstack():
         ----------
         MIfiles         : list of MIfiles. Can be a list of filenames, a list of MIfile objects
                           NOTE: MIfiles must have identical image shape (num_imgs, num_rows, num_cols)
-        MetaData        : metadata common to all MIfiles. string or dict. 
+                          It can also be one single MIfile (filename or MIfile object) holding
+                          the whole stack, as written by Export() or CoarseGrain() with merge=True.
+                          In this case, the 'MIfile' section of the metadata has
+                          shape = [n_MIfiles*num_imgs, num_rows, num_cols],
+                          stack_shape = [n_MIfiles, num_imgs, num_rows, num_cols] and,
+                          optionally, idx_list (index of each MIfile, default: 0, 1, 2, ...).
+                          The stack has n_MIfiles MIfiles of num_imgs images each,
+                          all reading the same file (see LoadMergedFile).
+                          If the metadata have no 'stack_shape', the file is a stack of one MIfile
+        MetaData        : metadata common to all MIfiles. string or dict.
                           if string: filename of metadata file
                           if dict: dictionary with metadata.
+                          If None and MIfiles is one single MIfile: the metadata of that MIfile
+                          (for a filename: <filename without extension>_metadata.ini,
+                          as written by CoarseGrain(merge=True))
         MetaDataSection : load subsection of the configuration parameters
                           it only used to load self.MetaData if MetaData is dict.
                           By contrast, it is used to load the single MIfile.MetaData: for that, the typical choice is 'MIfile'
@@ -262,7 +219,18 @@ class MIstack():
                           Note: in practice, all functions are accessible independently of the stack type
                           but the distinction is made for the sake of clarity and for future implementations
         """
-        
+
+        # one single MIfile, which can hold the whole stack (merged file)
+        single_mi = None
+        if isinstance(MIfiles, (str, os.PathLike, MI.MIfile)):
+            single_mi = MIfiles if isinstance(MIfiles, MI.MIfile) else os.fspath(MIfiles)
+            if MetaData is None:
+                if isinstance(single_mi, MI.MIfile):
+                    # copy: the metadata of the stack are modified when loading the merged file
+                    MetaData = cf.Duplicate(single_mi.MetaData)
+                else:
+                    MetaData = os.path.splitext(single_mi)[0] + '_metadata.ini'
+            MIfiles = [single_mi]
         self.MIfiles = MIfiles
         self.MetaData = MetaData
         self.IdxList = []
@@ -274,7 +242,9 @@ class MIstack():
         self._loaded = False
         if Load:
             self.LoadMetadata(MetaDataSection=MetaDataSection)
-            if (len(MIfiles)>0):
+            if single_mi is not None:
+                self.LoadMergedFile(single_mi, open_mifiles=OpenFiles)
+            elif (len(MIfiles)>0):
                 if (isinstance(MIfiles[0],str)):
                     self.LoadFiles(MIfiles, metadata_section='MIfile', open_mifiles=OpenFiles, replace_previous=True)
     
@@ -357,8 +327,73 @@ class MIstack():
             self.MIfiles.append(MI.MIfile(mi_fnames[i], self.MetaData.ToDict(section=metadata_section)))
             if open_mifiles:
                 self.MIfiles[-1].OpenForReading()
-        self._loaded = True        
-    
+        self._loaded = True
+
+    def LoadMergedFile(self, mi_file, open_mifiles=True):
+        """Load a stack saved in one single MIfile (by Export() or CoarseGrain() with merge=True)
+
+        The 'MIfile' section of self.MetaData (load it first, with LoadMetadata) describes the
+        whole file: shape = [n_MIfiles*num_imgs, num_rows, num_cols],
+        stack_shape = [n_MIfiles, num_imgs, num_rows, num_cols] (C order: all images of the first
+        MIfile, then all images of the second one, ...) and, optionally, idx_list
+        (index of each MIfile; if missing, 0, 1, 2, ... with a warning).
+        The stack gets n_MIfiles MIfile objects, all reading the same file, each one starting
+        from its own first image (its 'hdr_len' is moved forward in the file).
+        Afterwards, self.MetaData and the metadata of each MIfile are those of the MIfiles of a
+        folder: shape = [num_imgs, num_rows, num_cols], without 'stack_shape' and 'idx_list'
+        (so that files exported from this stack, e.g. by Export or CoarseGrain, do not inherit them).
+        If the metadata have no 'stack_shape', the file is loaded as one MIfile (as LoadFiles([mi_file])).
+
+        Parameters
+        ----------
+        mi_file      : filename, or MIfile object (only its filename is used)
+        open_mifiles : if True, open each MIfile for reading (one file handle per MIfile)
+        """
+        assert isinstance(self.MetaData, cf.Config), 'MIstack.LoadMergedFile: metadata need to be loaded first'
+        fname = mi_file.FileName if isinstance(mi_file, MI.MIfile) else os.fspath(mi_file)
+        stack_shape = self.MetaData.Get('MIfile', 'stack_shape', None, int)
+        if stack_shape is None:
+            logger.debug('MIstack.LoadMergedFile: no stack_shape in metadata, ' + str(fname) + ' loaded as one MIfile')
+            self.LoadFiles([fname], metadata_section='MIfile', open_mifiles=open_mifiles, replace_previous=True)
+            return
+        if (not isinstance(stack_shape, list)) or len(stack_shape) != 4 or min(stack_shape) < 1:
+            raise ValueError('MIstack.LoadMergedFile: stack_shape must be [n_MIfiles, num_imgs, num_rows, num_cols], '
+                             'with positive values, not ' + str(stack_shape))
+        n_mi, n_img, n_rows, n_cols = stack_shape
+        shape = self.MetaData.Get('MIfile', 'shape', None, int)
+        if shape is not None and shape != [n_mi * n_img, n_rows, n_cols]:
+            raise ValueError('MIstack.LoadMergedFile: shape {0} and stack_shape {1} in the metadata of {2} '
+                             'do not match'.format(shape, stack_shape, fname))
+        idx_list = self.MetaData.Get('MIfile', 'idx_list', None, int)
+        if idx_list is None:
+            logger.warning('MIstack.LoadMergedFile: no idx_list in the metadata of {0}. '
+                           'MIfile indexes set to 0...{1}'.format(fname, n_mi - 1))
+            idx_list = list(range(n_mi))
+        if not isinstance(idx_list, list):
+            idx_list = [idx_list]
+        if len(idx_list) != n_mi:
+            raise ValueError('MIstack.LoadMergedFile: idx_list has {0} elements, but stack_shape {1} '
+                             'has {2} MIfiles'.format(len(idx_list), stack_shape, n_mi))
+
+        # from now on, metadata of one MIfile of the stack (copy: self.MetaData can be the caller's Config)
+        self.MetaData = cf.Duplicate(self.MetaData)
+        self.MetaData.Set('MIfile', 'shape', [n_img, n_rows, n_cols])
+        for key in ['stack_shape', 'idx_list']:
+            self.MetaData.RemoveOption('MIfile', key)
+        self.LoadMetadata()
+        bytes_per_mi = n_img * (self.PxPerImg * self.PixelDepth + self.gapBytes)
+        self.MIfiles = []
+        self.IdxList = []
+        for mi_pos, idx in enumerate(idx_list):
+            mi_meta = self.MetaData.ToDict(section='MIfile')
+            mi_meta['hdr_len'] = int(self.hdrSize + mi_pos * bytes_per_mi)
+            self.MIfiles.append(MI.MIfile(fname, mi_meta))
+            self.IdxList.append(int(idx))
+            if open_mifiles:
+                self.MIfiles[-1].OpenForReading()
+        self._loaded = True
+        logger.debug('MIstack.LoadMergedFile: {0} MIfiles loaded from {1}'.format(n_mi, fname))
+
     def MIindexes(self):
         return self.IdxList    
     def GetMIfiles(self):
@@ -372,7 +407,8 @@ class MIstack():
                 res.append(cur_mi.FileName)
         return res
     def GetMIfile(self, MI_idx):
-        if (MI_idx>0 and MI_idx<len(self.MIfiles)):
+        """MIfile at position MI_idx (0-based) in the stack, None if MI_idx is out of range"""
+        if (MI_idx>=0 and MI_idx<len(self.MIfiles)):
             return self.MIfiles[MI_idx]
         else:
             return None
@@ -508,7 +544,9 @@ class MIstack():
             idx_list = list(lagSet)
             idx_list.sort(reverse=lagFlip)
         
-        tvalues = list(range(*self.MIfiles[1].Validate_zRange(zRange)))
+        # all MIfiles have ImgsPerMIfile images (it used to read them from MIfiles[1],
+        # which does not exist in a stack of one MIfile)
+        tvalues = list(range(*[int(v) for v in MI.Validate_zRange(zRange, self.ImgsPerMIfile)]))
         res = self.GetValues(pxLocs, tvalues, idx_list, do_squeeze=squeezeResult, readConsecutive=readConsecutive, lagFlip=lagFlip, zStep=zStep, mask_cropROI=mask_cropROI)
         
         if returnCoords:
@@ -666,7 +704,8 @@ class MIstack():
             The lag indexes (cg_stack.IdxList) are still expressed in ORIGINAL image units.
         if merge is True: MIfile object of the merged binary file, with shape
             [n_lags*n_T, ny, nx] (the 4D shape [n_lags, n_T, ny, nx] and the lag indexes are in
-            the metadata keys 'stack_shape' and 'idx_list'). Load it as a MIstack with LoadMerged()
+            the metadata keys 'stack_shape' and 'idx_list'). To load it as an MIstack (one MIfile
+            per lagtime): MIstack(merged_mifile, Load=True), or MIstack(out_path, Load=True)
 
         Section 'CoarseGrain' of the exported metadata file contains: bin_x, bin_y,
         bin_t, bin_tau (after eventual adaptation), zRange, ROI, idx_used (original lags read),

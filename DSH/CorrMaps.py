@@ -585,7 +585,8 @@ class CoarseGrainedCorrMaps(CorrMaps):
         """
         if (self.cmapStack is None):
             if self.merged:
-                self.cmapStack = MIs.LoadMerged(self.cgPath, self.cgMetadataFile, open_mifiles=openMIfiles)
+                self.cmapStack = MIs.MIstack(self.cgPath, MetaData=self.cgMetadataFile, MetaDataSection='MIfile',
+                                             Load=True, OpenFiles=openMIfiles, StackType='tau')
             else:
                 self.cmapStack = MIs.LoadFolder(self.cgPath, config_fname=self.cgMetadataFile, config_section='MIfile',
                                                 mi_prefix=self.miPrefix, mi_ext=self.miExt, mi_sort='ASC', open_mifiles=openMIfiles)
