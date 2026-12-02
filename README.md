@@ -103,9 +103,9 @@ rate = DR.fit_rate_regularized(corr, lags, dt=1/fps, z_profile='StrExp', beta=1.
 | `tutorial4_ROIs.ipynb` | Processing regions of interest | `data/ROI_test` |
 | `tutorial5_SALS.ipynb` | Small angle light scattering | `data/SALS_test`: DLS part only, SLS images not available yet; synthetic images for background correction |
 | `tutorial6_DriftCorrection.ipynb` | Speckle translations and drift correction (run tutorial 4 first) | `data/ROI_test` |
-| `tutorial7_DLSanalysis.ipynb` | DLS data from a commercial ALV goniometer | not available yet |
+| `tutorial7_DLSanalysis.ipynb` | DLS data from a commercial ALV goniometer | `data/DLS` |
 
- Tutorials 1 to 4 and 6 can be run as they are, and so can the DLS part of tutorial 5. The SLS part of tutorial 5 and tutorial 7 need experimental data that are not distributed with DSHpy yet (a note at the top of each says which files): for now, they show the results obtained on the original data.
+ Tutorials 1 to 4, 6 and 7 can be run as they are, and so can the DLS part of tutorial 5. The SLS part of tutorial 5 needs experimental data that are not distributed with DSHpy yet (a note at the top says which files): for now, it shows the results obtained on the original data.
 
 ## Logging
  DSHpy reports progress and problems through Python's `logging` module, with one logger per module (`DSH.CorrMaps`, `DSH.RateMaps`, ...). Warnings are printed by default; to also see the progress messages, in a script or notebook:
