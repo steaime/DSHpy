@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from DSH import Config
+from DSH import DecayRates as DR
 from DSH import MIfile as MI
 from DSH import ROIproc as RP
 from DSH import SALS
@@ -335,3 +336,133 @@ def test_sals_rois_from_raw_mask():
     pxmask[:, :20] = 0
     masks, _ = SALS.GenerateROIs(labels, shape, ctr, maskRaw=pxmask)
     np.testing.assert_array_equal(masks[1] > 0, (labels == 1) & (pxmask > 0))
+
+
+# --------------------------------------------------------------------------
+# Decay rates of cI files: ROIproc.ComputeRates()
+# --------------------------------------------------------------------------
+
+def _write_cI(path, corr, lags, times, idx=None, d0=0.8):
+    """Correlations [lag, time] saved as a cI file of ROIproc.doDLS(): one line per reference time,
+    columns idx, t, d0_raw, then one column per time delay (header d1, d2, ...)"""
+    n_t = corr.shape[1]
+    idx = np.arange(n_t) if idx is None else np.asarray(idx)
+    data = np.column_stack([idx, times, np.full(n_t, d0), corr.T])
+    np.savetxt(str(path), data, header='\t'.join(['idx', 't', 'd0_raw'] + ['d{0}'.format(l) for l in lags]),
+               delimiter='\t', comments='#')
+    return str(path)
+
+
+CI_LAGS = [1, 2, 3, 4, 6, 8, 12, 16, 24]
+
+
+@pytest.mark.parametrize('z_profile, q, beta, rate0', [('StrExp', 1.0, 1.0, 0.5), ('StrExp', 1.0, 1.5, 0.5), ('Parabolic', 4.25, 1.0, 0.2)])
+def test_compute_rates_slowly_varying_rate(tmp_path, rng, z_profile, q, beta, rate0):
+    """A rate changing slowly compared with the decay of the correlations is recovered time by time;
+    the output file has the columns of the docstring, and corr_rms is the noise of the correlations."""
+    fps, noise = 10.0, 0.01
+    t = np.arange(400) / fps
+    rate = rate0 * (1 + 0.3 * np.sin(t / 6))
+    corr = DR.corr_from_rate(rate, CI_LAGS, 1 / fps, z_profile=z_profile, q=q, beta=beta)
+    corr += rng.normal(0, noise, corr.shape)
+    fname = _write_cI(tmp_path / 'cI_ROI003_e01.dat', corr, CI_LAGS, t)
+    res = RP.ComputeRates(fname, z_profile=z_profile, q=q, beta=beta, symm_only=True)
+    assert res['fname'] == str(tmp_path / 'rate_ROI003_e01.dat')
+    assert np.nanmedian(np.abs(res['rate'] / rate - 1)) < 0.02
+    assert np.nanmedian(res['corr_rms']) == pytest.approx(noise, rel=0.3)
+    with open(res['fname']) as f:
+        assert f.readline().strip('#\n').split('\t') == ['idx', 't', 'rate', 'corr_rms', 'offset', 'fit_err', 'num_delays']
+    saved = np.loadtxt(res['fname'], ndmin=2)
+    for i, col in enumerate(['idx', 't', 'rate', 'corr_rms', 'offset', 'fit_err', 'num_delays']):
+        np.testing.assert_allclose(saved[:, i], res[col])
+    # the same as DecayRates.rate_timetrace() on the correlations [lag, time]
+    np.testing.assert_allclose(res['rate'], DR.rate_timetrace(corr, CI_LAGS, times=t, z_profile=z_profile, q=q, beta=beta, symm_only=True))
+
+
+def test_compute_rates_nonuniform_times(tmp_path, rng):
+    """Image times of the cI file are used: with two acquisition rates, the rate is right on both;
+    the regularized fit, which needs uniform sampling, raises ValueError."""
+    t = np.concatenate([np.arange(150) * 0.1, 15 + np.arange(1, 101) * 0.3])
+    rate = np.full(len(t), 0.5)
+    corr = DR.corr_from_rate(rate, CI_LAGS, times=t, z_profile='StrExp') + rng.normal(0, 0.01, (len(CI_LAGS), len(t)))
+    fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr, CI_LAGS, t)
+    res = RP.ComputeRates(fname)
+    for part in [slice(10, 140), slice(160, -10)]:
+        assert np.nanmedian(np.abs(res['rate'][part] / 0.5 - 1)) < 0.03
+    with pytest.raises(ValueError, match='evenly spaced times'):
+        RP.ComputeRates(fname, regularized=True)
+
+
+def test_compute_rates_regularized_fast_change(tmp_path, rng):
+    """A rate peak faster than the decay of the correlations: the regularized fit recovers it better than the
+    time-by-time analysis, and its correlations are closer to the data. Its output has 4 columns."""
+    fps = 5.0
+    t = np.arange(300) / fps
+    rate = 0.2 + 2.0 * np.exp(-0.5 * ((t - 30) / 1.0) ** 2)
+    lags = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50]
+    corr = DR.corr_from_rate(rate, lags, 1 / fps, z_profile='StrExp') + rng.normal(0, 0.02, (len(lags), len(t)))
+    fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr, lags, t)
+    qs = RP.ComputeRates(fname, symm_only=True)
+    reg = RP.ComputeRates(fname, regularized=True, reg_param=1e-2, save_prefix='rateReg')
+    peak = np.abs(t - 30) < 2
+    err_qs = np.median(np.abs(qs['rate'][peak] / rate[peak] - 1))
+    err_reg = np.median(np.abs(reg['rate'][peak] / rate[peak] - 1))
+    assert err_reg < 0.05 and err_reg < err_qs / 2
+    assert np.nanmax(reg['corr_rms'][peak]) < np.nanmax(qs['corr_rms'][peak])
+    assert reg['fname'] == str(tmp_path / 'rateReg_ROI000_e00.dat')
+    assert np.loadtxt(reg['fname']).shape == (len(t), 4)
+    assert 'offset' not in reg
+
+
+def test_compute_rates_ref_step(tmp_path, rng, caplog):
+    """cI file with every other reference time: with ref_step=2, delays (in time points) are converted
+    into lines of the file, and delays that are not multiples of 2 are left out with a warning."""
+    fps, lags = 10.0, [2, 3, 4, 6, 8, 12, 16]
+    t = np.arange(400) / fps
+    rate = np.full(len(t), 0.8)
+    corr = DR.corr_from_rate(rate, lags, 1 / fps, z_profile='StrExp') + rng.normal(0, 0.01, (len(lags), len(t)))
+    fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr[:, ::2], lags, t[::2], idx=np.arange(0, len(t), 2))
+    with caplog.at_level(logging.WARNING, logger='DSH.ROIproc'):
+        res = RP.ComputeRates(fname, ref_step=2)
+    assert 'not multiples of ref_step=2' in caplog.text
+    assert np.nanmedian(np.abs(res['rate'] / 0.8 - 1)) < 0.02
+    keep = [i for i, lag in enumerate(lags) if lag % 2 == 0]
+    expected = DR.rate_timetrace(corr[keep, ::2], [lags[i] // 2 for i in keep], times=t[::2], z_profile='StrExp')
+    np.testing.assert_allclose(res['rate'], expected)
+
+
+def test_compute_rates_uneven_reference_times(tmp_path):
+    corr = np.full((2, 5), 0.5)
+    fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr, [1, 2], np.arange(5.0), idx=[0, 1, 2, 4, 5])
+    with pytest.raises(ValueError, match='not evenly spaced'):
+        RP.ComputeRates(fname)
+
+
+def _speckle_field(shape, speckle_px, rng):
+    """Complex speckle field (as in conftest.make_speckle, before taking the intensity)"""
+    field = rng.normal(size=shape) + 1j * rng.normal(size=shape)
+    fy = np.fft.fftfreq(shape[0])[:, None]
+    fx = np.fft.fftfreq(shape[1])[None, :]
+    return np.fft.ifft2(np.fft.fft2(field) * ((fx ** 2 + fy ** 2) <= (0.5 / speckle_px) ** 2))
+
+
+def test_roiproc_compute_rates_after_dls(tmp_path, write_mifile, rng):
+    """End to end: speckle fields decorrelating as E(t) = a E(t-1) + sqrt(1-a^2) N(t) give g2-1 = a^(2 lag),
+    a simple exponential with rate -2 ln(a) * fps. doDLS() saves the cI files, ROIproc.ComputeRates() reads them
+    and writes one rate file per ROI with this rate."""
+    fps, a, shape = 10.0, np.exp(-0.1), (64, 64)
+    fields = [_speckle_field(shape, 2.0, rng)]
+    for _ in range(59):
+        fields.append(a * fields[-1] + np.sqrt(1 - a ** 2) * _speckle_field(shape, 2.0, rng))
+    data = np.stack([np.abs(f) ** 2 for f in fields]).astype(np.float32)
+    masks = np.zeros((2, 64, 64), dtype=bool)
+    masks[0, :32] = True
+    masks[1, 32:] = True
+    proc = RP.ROIproc(write_mifile(data, fps=fps), masks)
+    out = tmp_path / 'dls'
+    proc.doDLS(str(out), lagtimes=[1, 2, 3, 4, 6, 8, 12])
+    res = proc.ComputeRates(str(out), symm_only=True)
+    assert [os.path.basename(r['fname']) for r in res] == ['rate_ROI000_e00.dat', 'rate_ROI001_e00.dat']
+    for r in res:
+        np.testing.assert_allclose(r['t'], np.arange(60) / fps)
+        assert np.nanmedian(r['rate']) == pytest.approx(-2 * np.log(a) * fps, rel=0.1)

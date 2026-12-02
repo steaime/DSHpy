@@ -16,7 +16,7 @@ python -m pip install -e .
 
 | Extra | Packages | Needed for |
 |---|---|---|
-| `mcmc` | emcee, pandas | `RateMaps.MCsamplePixel()`, `RateMaps.RefineMC()` |
+| `mcmc` | emcee, pandas | `DecayRates.mc_sample_rates()`, `RateMaps.MCsamplePixel()`, `RateMaps.RefineMC()` |
 | `postproc` | astropy, scikit-image | `PostProcFunctions`: astropy convolution, `DownsampleImage()` |
 | `dls` | cvxpy | `DLSfuncs`: CONTIN-like inversion |
 | `all` | all of the above | |
@@ -64,6 +64,17 @@ relax_maps = RM.RateMaps(corr_maps, z_profile='StrExp', beta=1.5).Compute()
 relax_maps = RM.RateMaps(corr_maps, z_profile='StrExp', beta=1.5).ComputeMultiproc(4)
 ```
 
+ The functions that analyze one time-resolved correlation, e.g. of a region of interest or of a DLS measurement, are in `DecayRates` (`ROIproc.ComputeRates()` applies them to the cI files of `ROIproc.doDLS()`):
+```python
+from DSH import DecayRates as DR
+
+# corr: correlations c(t, t+tau) as an array [lag, time], for delays of lags images (one per row)
+# Relaxation rate as a function of time, fitted time by time (quasi-stationary dynamics)
+rate = DR.rate_timetrace(corr, lags, dt=1/fps, z_profile='StrExp', beta=1.0)
+# The same, fitted at all times at once (regularized least squares): also for fast changes
+rate = DR.fit_rate_regularized(corr, lags, dt=1/fps, z_profile='StrExp', beta=1.0, reg_param=1e-2)
+```
+
 ## Modules
 | Module | Purpose |
 |---|---|
@@ -71,10 +82,11 @@ relax_maps = RM.RateMaps(corr_maps, z_profile='StrExp', beta=1.5).ComputeMultipr
 | `ImgFilters` | Remove smooth intensity envelopes (e.g. slowly evolving fringes) from speckle images |
 | `Kernel` | Spatial weights used to compute correlation maps |
 | `CorrMaps` | Intensity correlation maps, resolved in space and time |
-| `RateMaps` | Rate maps from correlation maps: velocities (parabolic or affine flow profiles) or relaxation rates (stretched or compressed exponential decays), from displacements or by fitting the correlations. Called `VelMaps` up to version 1.1 |
+| `DecayRates` | Decay rates from one correlation function, or from one time-resolved correlation (a pixel, a region of interest, a DLS measurement): models (flow profiles, stretched or compressed exponentials), inversion into displacements, fits of a constant rate, rate as a function of time (time by time, or all times at once by regularized least squares), Monte-Carlo sampling |
+| `RateMaps` | Rate maps from correlation maps, applying `DecayRates` to every pixel: velocities (parabolic or affine flow profiles) or relaxation rates (stretched or compressed exponential decays), from displacements or by fitting the correlations. Called `VelMaps` up to version 1.1 |
 | `NonAffMaps` | Maps of out-of-plane mean square displacements, from correlation maps of light scattered at small and large angles |
 | `CorrDecay` | Maps of relaxation times: stretched-exponential fits of coarse-grained correlation maps |
-| `ROIproc` | Averages and time correlations on regions of interest (ROIs): static and dynamic light scattering, drift correction |
+| `ROIproc` | Averages and time correlations on regions of interest (ROIs): static and dynamic light scattering, drift correction, decay rates as a function of time |
 | `SALS` | Small angle light scattering |
 | `DLSfuncs` | Correlation functions from ALV correlators: averages, CONTIN-like inversion |
 | `PostProcFunctions` | Post-processing of images and maps: radial and azimuthal averages, profiles, convolutions with NaNs |
@@ -87,7 +99,7 @@ relax_maps = RM.RateMaps(corr_maps, z_profile='StrExp', beta=1.5).ComputeMultipr
 |---|---|---|
 | `tutorial1_mifiles.ipynb` | MIfiles and MIstacks; removal of intensity envelopes | `data/samples`, synthetic images |
 | `tutorial2_corrmaps.ipynb` | Kernels and correlation maps | `data/samples` |
-| `tutorial3_ratemaps.ipynb` | Displacements, velocity maps and relaxation-rate maps (stretched exponentials) | synthetic correlation maps, generated in the notebook |
+| `tutorial3_ratemaps.ipynb` | Decay rates from correlations: constant rate (flows, stretched and compressed exponentials), rate varying in time (quasi-stationary analysis, regularized fit), rate maps; Monte-Carlo refinement (under development) | synthetic correlations, generated in the notebook |
 | `tutorial4_ROIs.ipynb` | Processing regions of interest | `data/ROI_test` |
 | `tutorial5_SALS.ipynb` | Small angle light scattering | `data/SALS_test`: DLS part only, SLS images not available yet; synthetic images for background correction |
 | `tutorial6_DriftCorrection.ipynb` | Speckle translations and drift correction (run tutorial 4 first) | `data/ROI_test` |
