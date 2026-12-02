@@ -38,7 +38,6 @@ def LoadFolder(mi_folder, config_fname, config_section='MIfile', mi_prefix='', m
     return mi_stack
 
 
-
 def _SelectLagIndexes(stack, idx_list=None, excludeIdxs=[]):
     """Sorted list of valid lag indexes of a stack, restricted to idx_list and without excludeIdxs.
  
@@ -707,11 +706,12 @@ class MIstack():
             [n_lags*n_T, ny, nx] (the 4D shape [n_lags, n_T, ny, nx] and the lag indexes are in
             the metadata keys 'stack_shape' and 'idx_list'). To load it as an MIstack (one MIfile
             per lagtime): MIstack(merged_mifile, Load=True), or MIstack(out_path, Load=True)
- 
+
         Section 'CoarseGrain' of the exported metadata file contains: bin_x, bin_y,
         bin_t, bin_tau (after eventual adaptation), zRange, ROI, idx_used (original lags read),
-        idx_out (lag index assigned to each lagtime) and frame_centers (central time of each
-        time bin, in original image units).
+        idx_out (lag index assigned to each lagtime), frame_centers (central time of each
+        time bin, in original image units) and source_folder (folder of the coarse-grained MIfiles).
+        Coarse-grained correlation maps can be loaded with CorrMaps.LoadCoarseGrained()
         """
         assert self._loaded, 'MIstack needs to be loaded first'
         bin_x = int(bin_x)
@@ -768,7 +768,8 @@ class MIstack():
         cg_metadata = {'bin_x': bin_x, 'bin_y': bin_y, 'bin_t': bin_t, 'bin_tau': bin_tau,
                        'zRange': zr, 'ROI': [x0, y0, w, h],
                        'idx_used': idx_used, 'idx_out': idx_out,
-                       'frame_centers': [float(z0 + (j * bin_t + (bin_t - 1) / 2.0) * zs) for j in range(n_T)]}
+                       'frame_centers': [float(z0 + (j * bin_t + (bin_t - 1) / 2.0) * zs) for j in range(n_T)],
+                       'source_folder': os.path.dirname(os.path.abspath(self.MIfiles[self.IdxList.index(idx_used[0])].FileName))}
         if merge:
             meta_fname = os.path.splitext(out_path)[0] + '_metadata.ini'
             final_dir = os.path.dirname(os.path.abspath(out_path))

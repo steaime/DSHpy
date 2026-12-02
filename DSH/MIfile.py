@@ -699,7 +699,10 @@ class MIfile():
         self.ImgWidth = self.Shape[2]
         self.PxPerImg = np.uint64(self.ImgHeight * self.ImgWidth)
         self.PixelFormat = self.MetaData.Get('MIfile', 'px_format', 'B', str)
+        # 'endian = ' (empty, written by Export() and CoarseGrain()) is read as None: system default
         self.Endianness = self.MetaData.Get('MIfile', 'endian', '', str)
+        if self.Endianness is None:
+            self.Endianness = ''
         if self.Endianness not in ['', '>', '<']:
             logger.warning('MIfile endianness "' + str(self.Endianness) + '" not recognized: set to default')
             self.Endianness = ''

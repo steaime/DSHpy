@@ -122,7 +122,7 @@ def LoadFromConfig(ConfigFile, outFolder=None):
     config = cf.Config(ConfigFile)
     vmap_kw = _get_kw_from_config(config)
     cmaps_config = ConfigFile
-    if not config.HasSection('kernel'):
+    if not (config.HasSection('kernel') or config.HasSection(CM.COARSEGRAIN_SECTION)):
         cmaps_folder = outFolder if outFolder is not None else os.path.dirname(os.path.abspath(ConfigFile))
         cmaps_config = os.path.join(cmaps_folder, 'CorrMapsConfig.ini')
         if not os.path.isfile(cmaps_config):
@@ -325,7 +325,8 @@ class RateMaps():
         method, fit_yrange = _validate_process_options(method, fit_corr, fit_yrange)
         self._load_metadata_from_corr()
         corrmaps_config = os.path.join(self.corr_maps.outFolder, 'CorrMapsConfig.ini')
-        if not os.path.isfile(corrmaps_config):
+        # Coarse-grained maps: always (re)written, the processes find the maps and their time step there
+        if (isinstance(self.corr_maps, CM.CoarseGrainedCorrMaps) or not os.path.isfile(corrmaps_config)):
             self.corr_maps.ExportConfiguration()
 
         tot_num_px = self.ImageHeight()*self.ImageWidth()
@@ -645,7 +646,8 @@ class RateMaps():
         else:
             interc = np.array([r[1] for r in res]).reshape(vel.shape)
             fiterr = np.array([r[2] for r in res]).reshape(vel.shape)
-            use_mask = np.array([r[3] for r in res], dtype=bool).reshape(corr_data.shape)
+            # [pixel, lag, time]: rate_timetrace() adds the zero lag if the correlation maps have none
+            use_mask = np.array([r[3] for r in res], dtype=bool)
             return vel, interc, fiterr, use_mask
 
     def ProcessSinglePixel(self, pxLoc, tRange=None, signed_lags=False, symm_only=False, consec_only=True,\
@@ -715,13 +717,15 @@ class RateMaps():
             
             cmap_stack = self.corr_maps.GetCorrMaps()
             # Configuration exported with the rate maps (ExportConfig): it starts from the configuration of the
-            # correlation maps, so that LoadFromConfig() can load both from one file
+            # correlation maps, so that LoadFromConfig() can load both from one file.
+            # Coarse-grained maps have no CorrMapsConfig.ini of their own (one in their folder may be outdated)
             corr_config_fname = os.path.join(self.corr_maps.outFolder, 'CorrMapsConfig.ini')
-            if os.path.isfile(corr_config_fname):
+            if (os.path.isfile(corr_config_fname) and not isinstance(self.corr_maps, CM.CoarseGrainedCorrMaps)):
                 self.confParams = cf.Config(corr_config_fname)
-                self.confParams.Import(cmap_stack.MetaData.ToDict(section=None), section_name=None)
             else:
-                self.confParams = cf.Duplicate(cmap_stack.MetaData)
+                self.confParams = cf.Config()
+                self.confParams.Import(self.corr_maps.GetConfiguration(), section_name=None)
+            self.confParams.Import(cmap_stack.MetaData.ToDict(section=None), section_name=None)
             self.lagTimes = cmap_stack.IdxList.copy()
             # Get rid of autocorrelation data
             if (cmap_stack.MIindexes()[0]==0):

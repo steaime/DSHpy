@@ -842,12 +842,21 @@ def rate_timetrace(corr, lags, dt=1.0, lag_flip=None, times=None, z_profile='Par
         if times is not None:
             raise ValueError('times can only be used with correlations c(t, t+tau) [lag, time] (lag_flip=None)')
         corr = np.array(corr, dtype=float)
+        lags = np.asarray(lags)
+        lag_flip = np.broadcast_to(np.asarray(lag_flip, dtype=bool), lags.shape)
+        if not np.any(lags == 0):
+            # No zero delay (e.g. correlation maps without d0, not saved or not coarse-grained):
+            # add it after the flipped delays, which come first
+            zero_lidx = int(np.count_nonzero(lag_flip))
+            corr = np.insert(corr, zero_lidx, 1.0, axis=0)
+            lags = np.insert(lags, zero_lidx, 0)
+            lag_flip = np.insert(lag_flip, zero_lidx, False)
         delays = np.multiply(np.asarray(lags)[:, np.newaxis], dt) * np.ones((1, corr.shape[1]))
     lags = np.asarray(lags)
     lag_flip = np.asarray(lag_flip, dtype=bool)
 
-    # Set central row (d0) to ones and set zero correlations to NaN
-    zero_lidx = int((corr.shape[0]-1)/2)
+    # Set the row of zero delay (d0, central row with both signs of the delays) to ones and set zero correlations to NaN
+    zero_lidx = int(np.flatnonzero(lags == 0)[0])
     corr[zero_lidx,:] = 1.0
     corr[np.where(corr==0)] = np.nan
     if signed_lags:
