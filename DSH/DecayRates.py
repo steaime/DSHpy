@@ -22,7 +22,7 @@ This module works on one correlation function c(tau), or on one time-resolved co
     - Rate varying in time, quasi-stationary (one fit per time): rate_timetrace, signed_timetrace, tune_lag_mask
     - Rate varying in time, all times at once: fit_rate_integrals (linear, on displacements),
       fit_rate_regularized (from correlations, with regularization)
-    - Monte-Carlo sampling (under development): mc_sample_rates, log_prior_corr, log_likelihood_corr,
+    - Monte-Carlo sampling (under development): mc_sample_rates, mc_start_positions, log_prior_corr, log_likelihood_corr,
       log_posterior_corr, corr_std_calc
 
 Correlations c(t, t+tau) of a time-resolved measurement are arrays [lag, time]: element [i, j] correlates
@@ -1125,6 +1125,25 @@ def fit_rate_regularized(corr, lags, dt=1.0, z_profile='Parabolic', q=1.0, beta=
 # Monte-Carlo sampling (UNDER DEVELOPMENT)
 # --------------------------------------------------------------------------
 
+def mc_start_positions(prior_avg_params, prior_std_params, init_gauss_ball, nwalkers):
+    """Random starting positions of the Monte-Carlo walkers, centered on the prior averages
+
+    Parameters
+    ----------
+    prior_avg_params, prior_std_params : prior averages and standard deviations, one per parameter
+    init_gauss_ball : spread of the walkers, relative to the prior averages, or to the prior standard
+                deviations for parameters whose prior average is 0 (e.g. the baseline): emcee needs
+                walkers that do not all start at the same value
+    nwalkers : number of walkers
+
+    Returns
+    -------
+    2D array (walker, parameter)
+    """
+    prior_avg_params = np.asarray(prior_avg_params, dtype=float)
+    scale = np.where(prior_avg_params != 0, prior_avg_params, np.asarray(prior_std_params, dtype=float))
+    return prior_avg_params + init_gauss_ball * np.random.randn(nwalkers, len(prior_avg_params)) * scale
+
 def log_prior_corr(param_guess, prior_avg_params, prior_std_params, reg_param):
     """
     returns log of prior probability distribution
@@ -1209,7 +1228,7 @@ def mc_sample_rates(corr, lags, dt, rate_prior, corr_prior, init_gauss_ball, nwa
     rate_prior : [prior_avg, prior_std], two arrays with one value per time
     corr_prior : [[d0_avg, base_avg], [d0_std, base_std]]
     init_gauss_ball : walkers start from random positions centered on the prior averages, with
-                a relative spread given by init_gauss_ball
+                a relative spread given by init_gauss_ball (see mc_start_positions())
     nwalkers : number of walkers (at least twice the number of parameters, len(rate_prior[0])+2)
     nsteps : length of the Markov chains
     z_profile, q, beta : model (see corr_model())
@@ -1227,7 +1246,7 @@ def mc_sample_rates(corr, lags, dt, rate_prior, corr_prior, init_gauss_ball, nwa
     std_corr = corr_std_func(corr, **corr_std_params)
     prior_avg_params = np.concatenate([np.asarray(corr_prior[0], dtype=float), np.asarray(rate_prior[0], dtype=float)])
     prior_std_params = np.concatenate([np.asarray(corr_prior[1], dtype=float), np.asarray(rate_prior[1], dtype=float)])
-    starting_positions = (1 + init_gauss_ball * np.random.randn(nwalkers, len(prior_avg_params))) * prior_avg_params
+    starting_positions = mc_start_positions(prior_avg_params, prior_std_params, init_gauss_ball, nwalkers)
     model = corr_model(z_profile, beta)[0]
     sampler = emcee.EnsembleSampler(nwalkers, len(prior_avg_params), log_posterior_corr,
                                     args=(model, corr, std_corr, prior_avg_params, prior_std_params, lags, dt, q, reg_param))

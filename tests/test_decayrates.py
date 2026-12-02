@@ -266,7 +266,7 @@ def test_fit_rate_displ_methods(method, rate, offset):
     res_rate, res_offset, err = DR.fit_rate_displ(dt, dr, method=method)
     assert res_rate == pytest.approx(rate) and res_offset == pytest.approx(offset, abs=1e-12)
     if method == 'linfit':
-        assert err == pytest.approx(0, abs=1e-12)        # standard error on the slope
+        assert err == pytest.approx(0, abs=1e-6)         # standard error on the slope (rounding: ~1e-8 with recent SciPy)
 
 
 def test_fit_rate_displ_special_cases():
@@ -479,6 +479,28 @@ def test_log_posterior_is_maximal_near_true_rate():
         return DR.log_posterior_corr(np.concatenate([[1.0, 0.0], np.full(30, r)]), model, corr, np.full(corr.shape, 0.02),
                                      None, None, lags, dt, 1.0)
     assert logp(1.5) > logp(1.4) and logp(1.5) > logp(1.6)
+
+
+def test_mc_start_positions():
+    """Walkers spread around the prior averages, relative to the averages, or to the standard deviations where
+    the averages are 0; emcee needs walkers that are linearly independent (its walkers_independent() check)"""
+    avg, std = np.array([1.0, 0.0, 2.0, -3.0, 2.0]), np.array([0.01, 0.01, 0.5, 0.5, 0.5])
+    np.random.seed(0)
+    pos = DR.mc_start_positions(avg, std, 0.1, 2000)
+    assert pos.shape == (2000, 5)
+    np.testing.assert_allclose(np.mean(pos, axis=0), avg, atol=0.02)
+    np.testing.assert_allclose(np.std(pos, axis=0), 0.1 * np.array([1.0, 0.01, 2.0, 3.0, 2.0]), rtol=0.1)
+    # same values as the former (1 + init_gauss_ball * randn) * avg where the averages are not 0
+    np.random.seed(1)
+    pos = DR.mc_start_positions(avg, std, 0.1, 16)
+    np.random.seed(1)
+    old = (1 + 0.1 * np.random.randn(16, 5)) * avg
+    np.testing.assert_allclose(pos[:, avg != 0], old[:, avg != 0])
+    # linear independence, as tested by emcee
+    C = pos - np.mean(pos, axis=0)
+    C /= np.max(np.abs(C), axis=0)
+    C /= np.sqrt(np.sum(C ** 2, axis=0))
+    assert np.all(np.isfinite(C)) and np.linalg.cond(C.astype(float)) <= 1e8
 
 
 def test_mc_sample_rates():

@@ -913,7 +913,7 @@ class RateMaps():
                     
                 prior_avg_params = np.asarray(corrPrior[0] + vel_prior.tolist())
                 prior_std_params = np.asarray(corrPrior[1] + vel_std.tolist())
-                starting_positions = (1 + initGaussBall * np.random.randn(nwalkers, len(prior_avg_params))) * prior_avg_params
+                starting_positions = DR.mc_start_positions(prior_avg_params, prior_std_params, initGaussBall, nwalkers)
                 
                 # set up the sampler object
                 sampler_corr = emcee.EnsembleSampler(nwalkers, len(prior_avg_params), log_posterior_corr,\

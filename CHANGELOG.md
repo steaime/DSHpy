@@ -61,6 +61,7 @@ Notable changes to DSHpy. The format follows [Keep a Changelog](https://keepacha
 - `NonAffMaps`: the 'Gauss' smoothing kernel had axes (y, x, t) instead of (t, y, x): the smoothing in time was applied along x. (`sigma_xy`, `sigma_z` are still the 1/e half-widths.)
 - `ROIproc.doSLS()`: a background with `PDdata=[Iin, None]` crashed when exporting the configuration; with `verbose > 1`, `norm_PDdata=True` and `opt_resc_trans=False`, a debug message raised `NameError`.
 - The default configuration file of `dsh-corrmaps` gave the velocity map options as `qValue`, `signedLags`, `consecOnly`, `maxHoles`, `maskOpening`, which were ignored (default values were used): they are now `q_value`, `signed_lags`, ...
+- `RateMaps.MCsamplePixel()`, `RefineMC()` and `DecayRates.mc_sample_rates()` failed in emcee (`ValueError`: walkers not linearly independent) when a prior average was 0, e.g. the baseline: all walkers started at 0. Where the prior average is 0, the walkers now spread by `init_gauss_ball` times the prior standard deviation (`DecayRates.mc_start_positions()`); elsewhere they start as before.
 
 ## [1.1] - 2026-11-30
 
