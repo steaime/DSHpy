@@ -1,7 +1,7 @@
 import sys
 import os
 import logging
-from DSH import Config, MIfile, CorrMaps, VelMaps, NonAffMaps, SharedFunctions, Kernel
+from DSH import Config, MIfile, CorrMaps, RateMaps, NonAffMaps, SharedFunctions, Kernel
 
 logger = logging.getLogger(__name__)
 
@@ -136,36 +136,36 @@ def _run():
                         
                     if (('-skip_vmap' not in cmd_list) or (num_proc > 1 and '-skip_vmap_assemble' not in cmd_list) or ('-skip_displ' not in cmd_list) or ('-skip_grad' not in cmd_list)):
                         
-                        # Read options for velocity calculation
-                        vmap_kw = VelMaps._get_kw_from_config(conf, section='velmap_parameters')
+                        # Read options for rate calculation ([velmap_parameters], written for VelMaps, is also read)
+                        rmap_kw = RateMaps._get_kw_from_config(conf, section='ratemap_parameters')
                         
-                        # Initialize MelMaps object
-                        vel_maps = VelMaps.VelMaps(corr_maps, **SharedFunctions.filter_kwdict_funcparams(vmap_kw, VelMaps.VelMaps.__init__))
+                        # Initialize RateMaps object
+                        rate_maps = RateMaps.RateMaps(corr_maps, **SharedFunctions.filter_kwdict_funcparams(rmap_kw, RateMaps.RateMaps.__init__))
                         
                     # Calculate velocity maps
                     if ('-skip_vmap' not in cmd_list):
                         
                         if (num_proc == 1):
                             if ('-silent' not in cmd_list):
-                                print('    - Computing velocity maps (single process)')
-                            vel_maps.Compute(**SharedFunctions.filter_kwdict_funcparams(vmap_kw, VelMaps.VelMaps.Compute))
+                                print('    - Computing rate maps (single process)')
+                            rate_maps.Compute(**SharedFunctions.filter_kwdict_funcparams(rmap_kw, RateMaps.RateMaps.Compute))
                         else:
                             if ('-silent' not in cmd_list):
-                                print('    - Computing velocity maps (splitting computaton in {0} processes)'.format(num_proc))
-                            vel_maps.ComputeMultiproc(num_proc, px_per_chunk, assemble_after=False,\
-                                                      **SharedFunctions.filter_kwdict_funcparams(vmap_kw, VelMaps.VelMaps.ComputeMultiproc))
+                                print('    - Computing rate maps (splitting computation in {0} processes)'.format(num_proc))
+                            rate_maps.ComputeMultiproc(num_proc, px_per_chunk, assemble_after=False,\
+                                                      **SharedFunctions.filter_kwdict_funcparams(rmap_kw, RateMaps.RateMaps.ComputeMultiproc))
                                                 
                     if (num_proc > 1 and '-skip_vmap_assemble' not in cmd_list):
                         
                         if ('-silent' not in cmd_list):
-                            print('    - Assembling velocity maps from multiprocess outputs')
-                        vel_maps.AssembleMultiproc(os.path.join(out_folder, '_vMap.dat'))
+                            print('    - Assembling rate maps from multiprocess outputs')
+                        rate_maps.AssembleMultiproc(os.path.join(out_folder, '_rateMap.dat'))
                         
                     if ('-skip_displ' not in cmd_list):
-                        vel_maps.CalcDisplacements()
+                        rate_maps.CalcDisplacements()
                         
                     if ('-skip_grad' not in cmd_list):
-                        vel_maps.CalcGradients()                    
+                        rate_maps.CalcGradients()                    
                     
                     if ('-silent' not in cmd_list):
                         print('   ...all done!')
@@ -174,7 +174,7 @@ def _run():
                     logger.info('Analysis in folder ' + str(out_folder) + ' completed. Freeing up memory and moving on...')
                     mi_file = None
                     corr_maps = None
-                    vel_maps = None
+                    rate_maps = None
         
         
         

@@ -73,5 +73,5 @@ def speckle_stack(rng):
 
 @pytest.fixture
 def repo_test_data():
-    """Folder with the small binary samples shipped in DSH/test."""
-    return os.path.join(REPO_ROOT, 'DSH', 'test')
+    """Folder with the small binary samples used by the tests (tests/data)."""
+    return os.path.join(REPO_ROOT, 'tests', 'data')

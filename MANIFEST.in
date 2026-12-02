@@ -6,4 +6,4 @@ include DSH/config/*.ini
 include pytest.ini
 include tests/conftest.py tests/README.md
 recursive-include tests *.py
-recursive-include DSH/test *.dat *.ini
+recursive-include tests/data *.dat *.ini

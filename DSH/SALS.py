@@ -33,7 +33,7 @@ def ValidatePolarSlices(ROI_specs, imgShape=None, rMax=None):
                 if raw mask:integer mask with ROI indexes for every pixel, 0-based.
                             Each pixel can only belong to one ROI.
                             Pixels belonging to no ROI are labeled with -1
-                            Number of ROI is given by np.max(mask)
+                            Number of ROIs is given by np.max(mask)+1
                 None would correspond to [None, None]
                 int would correspond to [int, None]
                 rSlices :   2D float array of shape (N, 2), or 1D float array of length N+1, or int, or None. 
@@ -77,30 +77,39 @@ def GenerateROIs(ROI_specs, imgShape, centerPos, maskRaw=None):
                 True values (nonzero) denote pixels that will be included in the analysis,
                 False values (zeroes) will be excluded
                 If None, all pixels will be included.
-                Disregarded if ROIs is already a raw mask
                 
     Returns:
     ROI_masks: list of binary masks, one for each ROI and with same shape as image, marking image pixels belonging to the ROI
+               (with a raw mask: one per label, 0...np.max(mask))
     ROIcoords: list of ROI coordinates in the form [r], [r,dr], [r,a], or [r, a, dr, da] depending on TODO
     """
     if ROI_specs is None:
         ROI_specs = [None, None]
     if not sf.IsIterable(ROI_specs):
         ROI_specs = [ROI_specs, None]
-    if (len(ROI_specs)==2):
+    if (isinstance(ROI_specs, np.ndarray) and ROI_specs.ndim == 2 and tuple(ROI_specs.shape) == tuple(imgShape)):
+        # Raw mask: the ROIs are its labels (0-based, -1 outside every ROI). The coordinates [r, a, dr, da]
+        # of every ROI (as given by MaskCoordsFromBoundaries) span the radii and angles of its pixels
+        labels = np.asarray(ROI_specs)
+        num_rois = int(np.max(labels)) + 1
+        ROIs = np.zeros((num_rois,) + labels.shape, dtype=np.dtype('b'))
+        for ridx in range(num_rois):
+            ROIs[ridx] = (labels == ridx)
+        if maskRaw is not None:
+            ROIs *= (np.asarray(maskRaw) > 0)
+        r_map, a_map = sf.PixelCoordGrid(labels.shape, center=centerPos, coords='polar')
+        r_min, r_max = RP.ROIEval(r_map, labels, [np.min, np.max])
+        a_min, a_max = RP.ROIEval(a_map, labels, [np.min, np.max])
+        ROIcoords = np.asarray([[0.5*(r_min[i]+r_max[i]), 0.5*(a_min[i]+a_max[i]), r_max[i]-r_min[i], a_max[i]-a_min[i]]
+                                for i in range(num_rois)])
+        return ROIs, ROIcoords
+    else:
         pxCoords = sf.PixelCoordGrid(shape=imgShape, center=centerPos, coords='polar')
         rSlices, aSlices = ValidatePolarSlices(ROI_specs, rMax=np.max(pxCoords[0]))
         ROIcoords = RP.MaskCoordsFromBoundaries(rSlices, aSlices, flatten_res=True)
         ROIs = RP.GenerateMasks(ROIcoords, pxCoords, common_mask=maskRaw)
-        
+
         return ROIs, ROIcoords
-    else:
-        ROIs = ROI_specs
-        r_map, a_map = sf.PixelCoordGrid(ROI_specs.shape, center=centerPos, coords='polar')
-        r_min, r_max = RP.ROIEval(r_map, ROI_specs, [np.min, np.max])
-        a_min, a_max = RP.ROIEval(a_map, ROI_specs, [np.min, np.max])
-        rSlices, aSlices = [[r_min[i], r_max[i]] for i in range(len(r_min))], [[a_min[i], a_max[i]] for i in range(len(a_min))]
-        return GenerateROIs([rSlices, aSlices], imgShape, centerPos, maskRaw=maskRaw)
     
 def RawSLS(image, centerPos, ROI_specs, maskRaw=None):
     """ compute average intensity of raw image on concentric rings 
@@ -187,7 +196,6 @@ class SALS(RP.ROIproc):
                     True values (nonzero) denote pixels that will be included in the analysis,
                     False values (zeroes) will be excluded
                     If None, all pixels will be included.
-                    Disregarded if ROIs is already a raw mask
         imgTimes :  None or float array of length Nimgs. i-th element will be the time of the image
                     if None, i-th time will be computed using the FPS from the MIfile Metadata
         expTimes :  list of floats

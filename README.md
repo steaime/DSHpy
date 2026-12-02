@@ -16,21 +16,21 @@ python -m pip install -e .
 
 | Extra | Packages | Needed for |
 |---|---|---|
-| `mcmc` | emcee, pandas | `VelMaps.MCsamplePixel()`, `VelMaps.RefineMC()` |
+| `mcmc` | emcee, pandas | `RateMaps.MCsamplePixel()`, `RateMaps.RefineMC()` |
 | `postproc` | astropy, scikit-image | `PostProcFunctions`: astropy convolution, `DownsampleImage()` |
 | `dls` | cvxpy | `DLSfuncs`: CONTIN-like inversion |
 | `all` | all of the above | |
 | `test` | pytest | running the test suite (see `tests/README.md`) |
 
- Installing the package also installs two commands: `dsh-corrmaps` (batch correlation and velocity maps, see `DSH/config/serial_corrmap_config.ini`) and `dsh-sals` (batch SALS analysis, see `DSH/config/SALS_config.ini`).
+ Installing the package also installs two commands: `dsh-corrmaps` (batch correlation and rate maps, e.g. velocity maps, see `DSH/config/serial_corrmap_config.ini`) and `dsh-sals` (batch SALS analysis, see `DSH/config/SALS_config.ini`).
 
 ## Quick start
- From a video of speckle patterns, saved as an MIfile (a raw binary file with the images one after the other) and its metadata (an `.ini` file with the number and shape of the images, the pixel format, the frame rate, ...: see `DSH/test/metadata.ini` for an example):
+ From a video of speckle patterns, saved as an MIfile (a raw binary file with the images one after the other) and its metadata (an `.ini` file with the number and shape of the images, the pixel format, the frame rate, ...: see `tutorials/data/samples/metadata.ini` for an example):
 ```python
 from DSH import MIfile as MI
 from DSH import Kernel
 from DSH import CorrMaps as CM
-from DSH import VelMaps as VM
+from DSH import RateMaps as RM
 
 mi_file = MI.MIfile('images.dat', 'metadata.ini')
 
@@ -44,12 +44,24 @@ cmaps = corr_maps.Compute(return_maps=True)
 # cmaps[0]: contrast (d0); cmaps[i]: correlations for the i-th delay, normalized by d0.
 # Each is an array [time, row, column]
 
-# Velocity maps from the correlation maps, saved in the same folder (_vMap.dat).
+# Velocity maps from the correlation maps, saved in the same folder (_rateMap.dat).
 # q_value: scattering vector projected on the image plane. With q in 1/um and the frame
 # rate (fps in metadata.ini) in images per second, velocities are in um/s
-vel_maps = VM.VelMaps(corr_maps, z_profile='Parabolic', q_value=4.25)
-vmaps = vel_maps.Compute()
+rate_maps = RM.RateMaps(corr_maps, z_profile='Parabolic', q_value=4.25)
+vmaps = rate_maps.Compute()
 # vmaps: array [time, pixel], pixels in row-major order
+
+# By default, correlations are inverted into displacements, and velocities are the slopes of
+# linear fits of displacements vs time delay. With fit_corr=True, correlations are fitted
+# directly with the model (nonlinear least squares); fit_yrange=[min, max] restricts the fits
+# to a range of displacements (fit_corr=False) or correlations (fit_corr=True)
+vmaps = rate_maps.Compute(method='linfit', fit_corr=True, fit_yrange=[None, 0.95])
+
+# Relaxation rates of stretched (beta<1) or compressed (beta>1) exponential decays
+# exp(-(rate*tau)^beta), in 1/s (q_value=1)
+relax_maps = RM.RateMaps(corr_maps, z_profile='StrExp', beta=1.5).Compute()
+# The same, split among 4 processes (in a script: under  if __name__ == '__main__':)
+relax_maps = RM.RateMaps(corr_maps, z_profile='StrExp', beta=1.5).ComputeMultiproc(4)
 ```
 
 ## Modules
@@ -59,7 +71,7 @@ vmaps = vel_maps.Compute()
 | `ImgFilters` | Remove smooth intensity envelopes (e.g. slowly evolving fringes) from speckle images |
 | `Kernel` | Spatial weights used to compute correlation maps |
 | `CorrMaps` | Intensity correlation maps, resolved in space and time |
-| `VelMaps` | Displacement and velocity maps from correlation maps |
+| `RateMaps` | Rate maps from correlation maps: velocities (parabolic or affine flow profiles) or relaxation rates (stretched or compressed exponential decays), from displacements or by fitting the correlations. Called `VelMaps` up to version 1.1 |
 | `NonAffMaps` | Maps of out-of-plane mean square displacements, from correlation maps of light scattered at small and large angles |
 | `CorrDecay` | Maps of relaxation times: stretched-exponential fits of coarse-grained correlation maps |
 | `ROIproc` | Averages and time correlations on regions of interest (ROIs): static and dynamic light scattering, drift correction |
@@ -75,16 +87,16 @@ vmaps = vel_maps.Compute()
 |---|---|---|
 | `tutorial1_mifiles.ipynb` | MIfiles and MIstacks; removal of intensity envelopes | `data/samples`, synthetic images |
 | `tutorial2_corrmaps.ipynb` | Kernels and correlation maps | `data/samples` |
-| `tutorial3_velmaps.ipynb` | Displacements and velocity maps | synthetic correlation maps, generated in the notebook |
+| `tutorial3_ratemaps.ipynb` | Displacements, velocity maps and relaxation-rate maps (stretched exponentials) | synthetic correlation maps, generated in the notebook |
 | `tutorial4_ROIs.ipynb` | Processing regions of interest | `data/ROI_test` |
-| `tutorial5_SALS.ipynb` | Small angle light scattering | `data/SALS_test`: DLS part only, SLS images not available yet |
+| `tutorial5_SALS.ipynb` | Small angle light scattering | `data/SALS_test`: DLS part only, SLS images not available yet; synthetic images for background correction |
 | `tutorial6_DriftCorrection.ipynb` | Speckle translations and drift correction (run tutorial 4 first) | `data/ROI_test` |
 | `tutorial7_DLSanalysis.ipynb` | DLS data from a commercial ALV goniometer | not available yet |
 
  Tutorials 1 to 4 and 6 can be run as they are, and so can the DLS part of tutorial 5. The SLS part of tutorial 5 and tutorial 7 need experimental data that are not distributed with DSHpy yet (a note at the top of each says which files): for now, they show the results obtained on the original data.
 
 ## Logging
- DSHpy reports progress and problems through Python's `logging` module, with one logger per module (`DSH.CorrMaps`, `DSH.VelMaps`, ...). Warnings are printed by default; to also see the progress messages, in a script or notebook:
+ DSHpy reports progress and problems through Python's `logging` module, with one logger per module (`DSH.CorrMaps`, `DSH.RateMaps`, ...). Warnings are printed by default; to also see the progress messages, in a script or notebook:
 ```python
 import logging
 logging.basicConfig(level=logging.INFO)          # all messages from INFO up

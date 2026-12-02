@@ -28,7 +28,7 @@ def ImportOptional(module, package, extra, feature):
     package : str, name of the package to install with pip (e.g. 'scikit-image')
     extra :   str, the optional dependency group of DSH that installs it (e.g. 'postproc'),
               see [project.optional-dependencies] in pyproject.toml
-    feature : str, what needs the package (e.g. 'VelMaps.RefineMC()'), for the error message
+    feature : str, what needs the package (e.g. 'RateMaps.RefineMC()'), for the error message
 
     Returns
     -------
@@ -775,7 +775,9 @@ def PixelCoordGrid(shape, extent=None, center=[0, 0], angle=0, coords='cartesian
     shape:  shape of the map [num_rows, num_cols].
     extent: extent of the mapping [x_left, x_right, y_bottom, y_top], 
             in physical units. They can be reversed (e.g. x2<x1)
-            If None, it will be set to [0, shape[1], shape[0], 0]
+            If None, it will be set to [0, shape[1], shape[0], 0]: the pixel in row i and column j
+            then has coordinates x=j, y=i (the center of the top left pixel is [0, 0]).
+            In general, pixel j has x = x_left + j*(x_right-x_left)/shape[1]
     center: center of the coordinate system, in physical units
     angle:  Eventually rotate the coordinate system by angle, in radians
             for cartesian coordinates:
@@ -802,9 +804,10 @@ def PixelCoordGrid(shape, extent=None, center=[0, 0], angle=0, coords='cartesian
     else:
         x_left, x_right, y_bottom, y_top = extent
     
-    # Pixel coordinates in physical units
-    _grid = np.meshgrid(np.linspace(x_left-center[0], x_right-center[0], shape[1]),\
-                        np.linspace(y_top-center[1], y_bottom-center[1], shape[0]), indexing=indexing)
+    # Pixel coordinates in physical units: shape[1] pixels span the extent, so that the pixel pitch is
+    # (x_right-x_left)/shape[1] (endpoint=False). With endpoint=True it was (x_right-x_left)/(shape[1]-1)
+    _grid = np.meshgrid(np.linspace(x_left-center[0], x_right-center[0], shape[1], endpoint=False),\
+                        np.linspace(y_top-center[1], y_bottom-center[1], shape[0], endpoint=False), indexing=indexing)
     
     if coords=='cartesian':    
         if (angle != 0):
