@@ -38,6 +38,60 @@ def LoadFolder(mi_folder, config_fname, config_section='MIfile', mi_prefix='', m
     return mi_stack
 
 
+def LoadMerged(mi_fname, metadata_fname=None, open_mifiles=True, stack_type='tau'):
+    """Loads a merged binary file, written by Export() or MIstack.CoarseGrain() with merge=True, as a MIstack
+
+    The file holds a 4D array [n_lags, n_images, height, width]: the 'MIfile' section of its metadata
+    has 'stack_shape' (this 4D shape) and 'idx_list' (the lag index of each element along axis 0).
+    Every lag index is read by its own MIfile object, starting from its own position in the file,
+    so that the MIstack works as one loaded from separate files with LoadFolder()
+
+    Parameters
+    ----------
+    mi_fname       : filename of the merged binary file
+    metadata_fname : filename of its metadata. If None, <mi_fname without extension>_metadata.ini
+                     (the name used by MIstack.CoarseGrain(merge=True))
+    open_mifiles   : if True, open all MIfiles for reading
+    stack_type     : {'tau','t'}, sets MIstack.StackType
+
+    Returns
+    -------
+    MIstack with one MIfile per lag index (IdxList: lag indexes, in ascending order),
+    each with shape [n_images, height, width]
+    """
+    if metadata_fname is None:
+        metadata_fname = os.path.splitext(mi_fname)[0] + '_metadata.ini'
+    assert os.path.isfile(mi_fname), 'Merged MIfile ' + str(mi_fname) + ' not found'
+    assert os.path.isfile(metadata_fname), 'Metadata file ' + str(metadata_fname) + ' not found'
+    config = cf.LoadMetadata(metadata_fname, SectionName='MIfile')
+    stack_shape = config.Get('MIfile', 'stack_shape', None, int)
+    idx_list = config.Get('MIfile', 'idx_list', None, int)
+    if (stack_shape is None or idx_list is None or len(stack_shape) != 4 or len(idx_list) != stack_shape[0]):
+        raise ValueError('{0} does not describe a merged file: its [MIfile] section needs stack_shape '
+                         '([n_lags, n_images, height, width]) and idx_list (n_lags lag indexes). '
+                         'Found: stack_shape={1}, idx_list={2}'.format(metadata_fname, stack_shape, idx_list))
+
+    # Metadata of one lag index, without the keys that describe the merged file
+    lag_meta = config.ToDict(section='MIfile')
+    for key in ['stack_shape', 'idx_list']:
+        lag_meta.pop(key)
+    lag_meta['shape'] = stack_shape[1:]
+    hdr_len = config.Get('MIfile', 'hdr_len', 0, int)
+    gap_bytes = config.Get('MIfile', 'gap_bytes', 0, int)
+    px_depth = MI._data_depth[config.Get('MIfile', 'px_format', 'B', str)]
+    # Lag indexes are concatenated along z: a gap follows every image, also the last one of each lag index
+    bytes_per_lag = stack_shape[1] * (stack_shape[2] * stack_shape[3] * px_depth + gap_bytes)
+
+    mi_stack = MIstack(MIfiles=[], MetaData=lag_meta, MetaDataSection='MIfile', Load=True, StackType=stack_type)
+    for pos, idx in sorted(enumerate(idx_list), key=lambda p: p[1]):
+        mi_stack.IdxList.append(int(idx))
+        mi_stack.MIfiles.append(MI.MIfile(mi_fname, dict(lag_meta, hdr_len=hdr_len + pos * bytes_per_lag)))
+        if open_mifiles:
+            mi_stack.MIfiles[-1].OpenForReading()
+    mi_stack._loaded = True
+    return mi_stack
+
+
 
 def _SelectLagIndexes(stack, idx_list=None, excludeIdxs=[]):
     """Sorted list of valid lag indexes of a stack, restricted to idx_list and without excludeIdxs.
@@ -92,7 +146,8 @@ def Export(mi_path, metadata_filename, stack=None, data=None, idx_list=None,
             (C order, ordered as idx_list): the file is a 4D array with
             shape [n_lags, n_images, height, width]. Its metadata 'shape' is
             [n_lags*n_images, height, width], and two extra keys are saved in
-            the MIfile section: 'stack_shape' (the 4D shape) and 'idx_list' (the lag indexes)
+            the MIfile section: 'stack_shape' (the 4D shape) and 'idx_list' (the lag indexes).
+            The merged file can be loaded as a MIstack with LoadMerged()
     metadata : (optional) dict of entries that override the automatically generated
             ones in the 'MIfile' section of the metadata (e.g. 'fps', 'px_size', 'px_format')
     extra_sections : (optional) dict {section_name : dict}. Each entry is added to the
@@ -611,12 +666,13 @@ class MIstack():
             The lag indexes (cg_stack.IdxList) are still expressed in ORIGINAL image units.
         if merge is True: MIfile object of the merged binary file, with shape
             [n_lags*n_T, ny, nx] (the 4D shape [n_lags, n_T, ny, nx] and the lag indexes are in
-            the metadata keys 'stack_shape' and 'idx_list'). It cannot be loaded as an MIstack
- 
+            the metadata keys 'stack_shape' and 'idx_list'). Load it as a MIstack with LoadMerged()
+
         Section 'CoarseGrain' of the exported metadata file contains: bin_x, bin_y,
         bin_t, bin_tau (after eventual adaptation), zRange, ROI, idx_used (original lags read),
-        idx_out (lag index assigned to each lagtime) and frame_centers (central time of each
-        time bin, in original image units).
+        idx_out (lag index assigned to each lagtime), frame_centers (central time of each
+        time bin, in original image units) and source_folder (folder of the coarse-grained MIfiles).
+        Coarse-grained correlation maps can be loaded with CorrMaps.LoadCoarseGrained()
         """
         assert self._loaded, 'MIstack needs to be loaded first'
         bin_x = int(bin_x)
@@ -673,7 +729,8 @@ class MIstack():
         cg_metadata = {'bin_x': bin_x, 'bin_y': bin_y, 'bin_t': bin_t, 'bin_tau': bin_tau,
                        'zRange': zr, 'ROI': [x0, y0, w, h],
                        'idx_used': idx_used, 'idx_out': idx_out,
-                       'frame_centers': [float(z0 + (j * bin_t + (bin_t - 1) / 2.0) * zs) for j in range(n_T)]}
+                       'frame_centers': [float(z0 + (j * bin_t + (bin_t - 1) / 2.0) * zs) for j in range(n_T)],
+                       'source_folder': os.path.dirname(os.path.abspath(self.MIfiles[self.IdxList.index(idx_used[0])].FileName))}
         if merge:
             meta_fname = os.path.splitext(out_path)[0] + '_metadata.ini'
             final_dir = os.path.dirname(os.path.abspath(out_path))

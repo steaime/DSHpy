@@ -572,7 +572,7 @@ def LoadFromConfig(ConfigFile, outFolder=None):
     config = cf.Config(ConfigFile)
     vmap_kw = _get_kw_from_config(config)
     cmaps_config = ConfigFile
-    if not config.HasSection('kernel'):
+    if not (config.HasSection('kernel') or config.HasSection(CM.COARSEGRAIN_SECTION)):
         cmaps_folder = outFolder if outFolder is not None else os.path.dirname(os.path.abspath(ConfigFile))
         cmaps_config = os.path.join(cmaps_folder, 'CorrMapsConfig.ini')
         if not os.path.isfile(cmaps_config):
@@ -775,7 +775,8 @@ class RateMaps():
         method, fit_yrange = _validate_process_options(method, fit_corr, fit_yrange)
         self._load_metadata_from_corr()
         corrmaps_config = os.path.join(self.corr_maps.outFolder, 'CorrMapsConfig.ini')
-        if not os.path.isfile(corrmaps_config):
+        # Coarse-grained maps: always (re)written, the processes find the maps and their time step there
+        if (isinstance(self.corr_maps, CM.CoarseGrainedCorrMaps) or not os.path.isfile(corrmaps_config)):
             self.corr_maps.ExportConfiguration()
 
         tot_num_px = self.ImageHeight()*self.ImageWidth()
@@ -1082,9 +1083,19 @@ class RateMaps():
 
 
         lagList = np.asarray(lagList)
+        lagFlip = np.broadcast_to(np.asarray(lagFlip, dtype=bool), lagList.shape)
         # Lagtimes are in image units
         lag_dt = 1.0/self._imgFPS
-        zero_lidx = int((corr_data.shape[1]-1)/2)
+        # Zero lag: flipped lags come first (descending), then the others (ascending, from 0).
+        # Correlation maps without lag 0 (d0 not saved, or not coarse-grained) get it here
+        zero_pos = np.flatnonzero(lagList == 0)
+        if len(zero_pos) > 0:
+            zero_lidx = int(zero_pos[0])
+        else:
+            zero_lidx = int(np.count_nonzero(lagFlip))
+            corr_data = np.insert(corr_data, zero_lidx, 1.0, axis=1)
+            lagList = np.insert(lagList, zero_lidx, 0)
+            lagFlip = np.insert(lagFlip, zero_lidx, False)
         corr_data[:,zero_lidx,:] = np.ones_like(corr_data[:,0,:])
         corr_data[np.where(corr_data==0)]=np.nan
         if signed_lags:
@@ -1289,13 +1300,15 @@ class RateMaps():
             
             cmap_stack = self.corr_maps.GetCorrMaps()
             # Configuration exported with the rate maps (ExportConfig): it starts from the configuration of the
-            # correlation maps, so that LoadFromConfig() can load both from one file
+            # correlation maps, so that LoadFromConfig() can load both from one file.
+            # Coarse-grained maps have no CorrMapsConfig.ini of their own (one in their folder may be outdated)
             corr_config_fname = os.path.join(self.corr_maps.outFolder, 'CorrMapsConfig.ini')
-            if os.path.isfile(corr_config_fname):
+            if (os.path.isfile(corr_config_fname) and not isinstance(self.corr_maps, CM.CoarseGrainedCorrMaps)):
                 self.confParams = cf.Config(corr_config_fname)
-                self.confParams.Import(cmap_stack.MetaData.ToDict(section=None), section_name=None)
             else:
-                self.confParams = cf.Duplicate(cmap_stack.MetaData)
+                self.confParams = cf.Config()
+                self.confParams.Import(self.corr_maps.GetConfiguration(), section_name=None)
+            self.confParams.Import(cmap_stack.MetaData.ToDict(section=None), section_name=None)
             self.lagTimes = cmap_stack.IdxList.copy()
             # Get rid of autocorrelation data
             if (cmap_stack.MIindexes()[0]==0):
