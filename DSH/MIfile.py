@@ -765,6 +765,9 @@ class MIfile():
             data = data.ravel()
         return data.astype(_data_types[data_format]).tobytes()
 
+        # same native-endian bytes as struct.pack(fmt, *data), without one Python object per element
+        #return np.asarray(data).astype(_data_types[data_format], copy=False).tobytes()
+
 
     def _read_frame_rows(self, fh, img_idx, row0, nrows):
         """Read nrows full-width rows of one image, starting from row0, as a 2D array

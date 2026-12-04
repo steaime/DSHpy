@@ -227,34 +227,35 @@ class CorrMaps():
     def ExportConfiguration(self, cmapcalc_params=None):
         cf.ExportDict(self.GetConfiguration(cmapcalc_params), os.path.join(self.outFolder, 'CorrMapsConfig.ini'))
         
-    def Compute(self, silent=True, return_maps=False, save_tRange=None, save_autocorr=True, trim_endNaNs=False):
+    def Compute(self, silent=True, return_maps=False, save_tRange=None, save_autocorr=True, trim_endNaNs=False, write_chunk=100):
         """Computes correlation maps
-        
+
         Parameters
         ----------
-        silent      : bool. If set to False, procedure will print to output every time steps it goes through. 
-                      otherwise, it will run silently
+        silent : bool. If set to False, procedure will print to output every time steps it goes through.
+                 otherwise, it will run silently
         return_maps : bool. If set to True, procedure will return the array with correlation maps.
-                      Warning: no memory check is done when this happens, so be aware of memory consumption
+                 Warning: no memory check is done when this happens, so be aware of memory consumption
         save_tRange : range of time indexes to be saved [start_idx, end_idx, step_idx], relative to self.imgRange
-                      if specified: averaged intensity and autocorrelation will be computed for all images in self.imgRange
-                      however, only reference times in save_tRange will be used to compute correlation maps
-                      if None, self.imgRange will be used
-                      Using save_tRange instead of self.imgRange allows computing correlation maps on 'valid' image pairs,
-                      without restricting both time points to be within the specified range
+                 if specified: averaged intensity and autocorrelation will be computed for all images in self.imgRange
+                 however, only reference times in save_tRange will be used to compute correlation maps
+                 if None, self.imgRange will be used
+                 Using save_tRange instead of self.imgRange allows computing correlation maps on 'valid' image pairs,
+                 without restricting both time points to be within the specified range
         save_autocorr: if True, save autocorrelation (d0) map
         trim_endNaNs: if False, all correlation maps will have the same shape, set by save_tRange (if specified) or self.imgRange
-                      and reported in the output *.ini file
-                      if True, only valid correlation points will be saved: NaN maps resulting from 
-                      missing one of the two correlated images will not be saved. In this case, the shape reported in the *.ini
-                      file will overestimate that of the saved correlation maps, which will depend on the time delay
-                      (set this to True to optimize disk space)
-                
+                 and reported in the output *.ini file
+                 if True, only valid correlation points will be saved: NaN maps resulting from
+                 missing one of the two correlated images will not be saved. In this case, the shape reported in the *.ini
+                 file will overestimate that of the saved correlation maps, which will depend on the time delay
+                 (set this to True to optimize disk space)
+        write_chunk: number of frames computed and written to disk at a time. It only affects memory usage
+                 (and, marginally, speed), not the results
+
         Returns
         -------
         res_4D : list of correlation maps (np.float32), if return_maps==True
         """
-        
         strMsg = 'Computing correlation maps '
         if save_tRange is None:
             strMsg += 'on whole input range:'
@@ -266,77 +267,114 @@ class CorrMaps():
         strMsg += ': ' + str(save_tRange) + '. Result will have shape ' + str(cmap_shape)
         sf.CheckCreateFolder(self.outFolder)
         self.ExportConfiguration(cmapcalc_params={'save_tRange': save_tRange, 'save_autocorr': save_autocorr, 'trim_endNaNs': trim_endNaNs, 'corrmap_shape': cmap_shape})
+        write_chunk = max(1, int(write_chunk))
         if not silent:
             start_time = time.time()
-            print(strMsg + '\nOutput folder: ' + self.outFolder)
-
+            print(strMsg + '\nOutput folder: ' + self.outFolder + '\nNew function (updated 04/12/26)')
         if not silent:
-            print('  STEP 1: Loading images and computing average intensity...')
-        # This will contain image data, eventually zero-padded
-        Intensity = np.empty(self.inputShape)
+            print(' STEP 1: Loading images and computing average intensity...')
+
+        # Pixel type of the input file (np.uint8 for 'B', np.uint16 for 'H', np.float32 for 'f', ...).
+        # MIstack objects may not have DataType(): in that case fall back to float64
+        in_dtype = np.dtype(self.MIinput.DataType()) if hasattr(self.MIinput, 'DataType') else np.dtype(np.float64)
+        # Type of the big arrays kept in memory (AvgIntensity, AutoCorr): float32 is enough for integers
+        # up to 16 bit and for float32 data, anything wider goes to float64.
+        # All calculations on single frames are always done in float64 (temporary arrays, negligible memory):
+        # this keeps the results close to the all-float64 original even where the local contrast is very low
+        store_dtype = np.float32 if (in_dtype.itemsize <= 2 or in_dtype == np.float32) else np.float64
+
+        # This will contain image data, eventually zero-padded, in the native type of the input file
+        Intensity = np.empty(self.inputShape, dtype=in_dtype)
         # This will contain kernel-averaged intensity data
-        AvgIntensity = np.empty([self.inputShape[0], self.outputShape[1], self.outputShape[2]])
+        AvgIntensity = np.empty([self.inputShape[0], self.outputShape[1], self.outputShape[2]], dtype=store_dtype)
         # This will contain autocorrelation data ("d0")
-        AutoCorr = np.empty(self.outputShape)
+        AutoCorr = np.empty(self.outputShape, dtype=store_dtype)
         # 2D Kernel to convolve to spatially average images
         ker2D = self.Kernel.ToMatrix()
         # This is to properly normalize correlations at the edges
-        ConvNorm = signal.convolve2d(np.ones_like(Intensity[0]), ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
+        ConvNorm = signal.convolve2d(np.ones(self.inputShape[1:]), ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
+
         # Now load all images we need
         self.MIinput.OpenForReading()
-        for utidx in range(len(self.UniqueIdx)):  
+        for utidx in range(len(self.UniqueIdx)):
             Intensity[utidx] = self.MIinput.GetImage(img_idx=self.UniqueIdx[utidx], cropROI=self.cropROI)
-            AvgIntensity[utidx] = signal.convolve2d(Intensity[utidx], ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
+            tmp = signal.convolve2d(Intensity[utidx].astype(np.float64), ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
             if (self.Kernel.convolveMode=='same'):
-                AvgIntensity[utidx] = np.true_divide(AvgIntensity[utidx], ConvNorm)
+                tmp = np.true_divide(tmp, ConvNorm)
+            AvgIntensity[utidx] = tmp
         self.MIinput.Close()
-        
+
         if not silent:
-            print('  STEP 2: Computing contrast...')
+            print(' STEP 2: Computing contrast...')
         for tidx in range(self.outputShape[0]):
-            AutoCorr[tidx] = signal.convolve2d(np.square(Intensity[self.imgIdx[tidx,0,0]]),\
-                                               ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
+            # dtype=np.float64 makes numpy cast to float BEFORE squaring (squaring a uint8 array would overflow)
+            tmp = signal.convolve2d(np.square(Intensity[self.imgIdx[tidx,0,0]], dtype=np.float64),\
+                                    ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
             if (self.Kernel.Padding):
-                AutoCorr[tidx] = np.true_divide(AutoCorr[tidx], ConvNorm)
-            AutoCorr[tidx] = np.subtract(np.true_divide(AutoCorr[tidx], np.square(AvgIntensity[tidx])),1)
+                tmp = np.true_divide(tmp, ConvNorm)
+            AutoCorr[tidx] = np.subtract(np.true_divide(tmp, np.square(AvgIntensity[tidx], dtype=np.float64)),1)
         if save_autocorr:
-            MI.MIfile(os.path.join(self.outFolder, 'CorrMap_d0.dat'), self.outMetaData).WriteData(AutoCorr)
-        
+            # OpenForWriting() opens (and truncates) the file; WriteData(closeAfter=False) then appends to it
+            mi_d0 = MI.MIfile(os.path.join(self.outFolder, 'CorrMap_d0.dat'), self.outMetaData)
+            mi_d0.OpenForWriting()
+            try:
+                for first_t in range(0, self.outputShape[0], write_chunk):
+                    mi_d0.WriteData(AutoCorr[first_t:first_t+write_chunk], closeAfter=False)
+            finally:
+                mi_d0.Close()
+
         if not silent:
-            print('  STEP 3: Computing correlations...')
+            print(' STEP 3: Computing correlations...')
         if return_maps:
             res_4D = [np.asarray(AutoCorr, dtype=np.float32)]
+        # Buffer for one chunk of correlation maps. It is allocated once and reused for all lags
+        # (the output files are float32 anyway)
+        CorrBuf = np.empty([min(write_chunk, max(cmap_shape[0], 1)), cmap_shape[1], cmap_shape[2]], dtype=np.float32)
         for lidx in range(self.numLags):
             cur_numtimes = cmap_shape[0]
             if trim_endNaNs:
-                cur_numtimes = min(cur_numtimes, self.imgNumber-self.lagList[lidx]-save_tRange[0])
-            CorrMap = np.empty([cur_numtimes, cmap_shape[1], cmap_shape[2]])
+                cur_numtimes = max(0, min(cur_numtimes, self.imgNumber-self.lagList[lidx]-save_tRange[0]))
             if not silent:
-                print('     ...lag ' + str(self.lagList[lidx]) + ' will have shape ' + str(CorrMap.shape))
-            for tidx in range(cmap_shape[0]):
-                if tidx < CorrMap.shape[0] and self.imgIdx[save_tList[tidx],lidx,1] < 0:
-                    # t+tau is beyond the last image: no correlation can be computed
-                    # (index -1 must not be used as a Python index, it would pick the last image)
-                    CorrMap[tidx] = np.nan
-                elif tidx < CorrMap.shape[0]:
-                    CorrMap[tidx] = signal.convolve2d(np.multiply(Intensity[self.imgIdx[save_tList[tidx],lidx,0]], Intensity[self.imgIdx[save_tList[tidx],lidx,1]]),\
-                                                      ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
-                    if (self.Kernel.Padding):
-                        CorrMap[tidx] = np.true_divide(CorrMap[tidx], ConvNorm)
-                    CorrMap[tidx] = np.true_divide(np.subtract(np.true_divide(CorrMap[tidx],\
-                                                                               np.multiply(AvgIntensity[self.imgIdx[save_tList[tidx],lidx,0]],\
-                                                                                           AvgIntensity[self.imgIdx[save_tList[tidx],lidx,1]])),\
-                                                                1),\
-                                                    AutoCorr[save_tList[tidx]])
-                                                    # NOTE: in principle a better normalization for CorrMap is with
-                                                    #       0.5 * (AutoCorr[t] + AutoCorr[t+tau])
-            MI.MIfile(os.path.join(self.outFolder, 'CorrMap_d' + str(self.lagList[lidx]).zfill(4) + '.dat'), self.outMetaData).WriteData(CorrMap)
+                print(' ...lag ' + str(self.lagList[lidx]) + ' will have shape ' + str((cur_numtimes, cmap_shape[1], cmap_shape[2])))
             if return_maps:
-                res_4D.append(np.asarray(CorrMap, dtype=np.float32))
+                CorrMap = np.empty([cur_numtimes, cmap_shape[1], cmap_shape[2]], dtype=np.float32)
+            mi_lag = MI.MIfile(os.path.join(self.outFolder, 'CorrMap_d' + str(self.lagList[lidx]).zfill(4) + '.dat'), self.outMetaData)
+            mi_lag.OpenForWriting()
+            try:
+                for first_t in range(0, cur_numtimes, write_chunk):
+                    num_t = min(write_chunk, cur_numtimes - first_t)
+                    for k in range(num_t):
+                        # tidx: position in save_tList; t_ref: position of the reference image in self.imgRange.
+                        # i1, i2: positions of image t and t+tau in Intensity/AvgIntensity (i.e. in self.UniqueIdx).
+                        # Since the first self.imgNumber elements of UniqueIdx are the reference images, i1 == t_ref
+                        tidx = first_t + k
+                        t_ref = save_tList[tidx]
+                        i1, i2 = self.imgIdx[t_ref, lidx]
+                        if i2 < 0:
+                            # t+tau is beyond the last image: no correlation can be computed
+                            # (index -1 must not be used as a Python index, it would pick the last image)
+                            CorrBuf[k] = np.nan
+                        else:
+                            tmp = signal.convolve2d(np.multiply(Intensity[i1], Intensity[i2], dtype=np.float64),\
+                                                    ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
+                            if (self.Kernel.Padding):
+                                tmp = np.true_divide(tmp, ConvNorm)
+                            CorrBuf[k] = np.true_divide(np.subtract(np.true_divide(tmp,\
+                                                                                   np.multiply(AvgIntensity[i1], AvgIntensity[i2], dtype=np.float64)),\
+                                                                    1),\
+                                                        AutoCorr[t_ref])
+                            # NOTE: in principle a better normalization for CorrMap is with
+                            # 0.5 * (AutoCorr[t] + AutoCorr[t+tau])
+                    mi_lag.WriteData(CorrBuf[:num_t], closeAfter=False)
+                    if return_maps:
+                        CorrMap[first_t:first_t+num_t] = CorrBuf[:num_t]
+            finally:
+                mi_lag.Close()
+            if return_maps:
+                res_4D.append(CorrMap)
 
         if not silent:
             print('Procedure completed in {0:.1f} seconds!'.format(time.time()-start_time))
-
         if return_maps:
             return res_4D
         else:
