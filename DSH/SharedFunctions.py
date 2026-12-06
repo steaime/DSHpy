@@ -84,6 +84,9 @@ def CheckCastOverflow(data, target_dtype, context='', stacklevel=4):
     target maximum become inf. Nothing is checked if the cast is always safe.
 
     Returns True if a risk was detected, False otherwise.
+
+    No full-size copy of data is made: the extrema are computed in chunks of at most
+    CHECK_CHUNK_ELEMS elements (for float data, only the finite values are considered)
     """
     src = np.asarray(data)
     target = np.dtype(target_dtype)
@@ -92,10 +95,10 @@ def CheckCastOverflow(data, target_dtype, context='', stacklevel=4):
     prefix = (context + ': ') if context else ''
     if target.kind in 'iu' and src.dtype.kind in 'biuf':
         if src.dtype.kind == 'f':
-            finite = np.isfinite(src)
-            if not np.all(finite):
+            n_nonfinite = sum(chunk.size - np.count_nonzero(np.isfinite(chunk)) for chunk in _IterChunks(src))
+            if n_nonfinite > 0:
                 WarnOverflowRisk('{0}{1} NaN/inf values cast to integer type {2}: their stored value is undefined'.format(
-                    prefix, np.sum(~finite), target), stacklevel)
+                    prefix, n_nonfinite, target), stacklevel)
                 return True
         info = np.iinfo(target)
         mn, mx = np.min(src), np.max(src)
@@ -104,12 +107,42 @@ def CheckCastOverflow(data, target_dtype, context='', stacklevel=4):
                              'out-of-range values will wrap around'.format(prefix, mn, mx, target, info.min, info.max), stacklevel)
             return True
     elif target.kind == 'f' and src.dtype.kind in 'iuf':
-        finite = src[np.isfinite(src)] if src.dtype.kind == 'f' else src
-        if finite.size > 0 and np.max(np.abs(finite)) > np.finfo(target).max:
+        if src.dtype.kind == 'f':
+            # largest absolute value among finite values (0 if there are none): max(max(src), -min(src)),
+            # with initial=0, restricted to finite values
+            zero = src.dtype.type(0)
+            mx = max(max(np.max(chunk, where=np.isfinite(chunk), initial=zero), -np.min(chunk, where=np.isfinite(chunk), initial=zero))
+                     for chunk in _IterChunks(src))
+        else:
+            # Python ints: no wrap-around (e.g. -np.min() of unsigned integers)
+            mx = max(abs(int(np.max(src))), abs(int(np.min(src))))
+        if mx > np.finfo(target).max:
             WarnOverflowRisk('{0}values up to {1} exceed the maximum of {2}: they will become inf'.format(
-                prefix, np.max(np.abs(finite)), target), stacklevel)
+                prefix, mx, target), stacklevel)
             return True
     return False
+
+
+# CheckCastOverflow() checks float arrays in chunks of at most this number of elements
+CHECK_CHUNK_ELEMS = 2**24
+
+
+def _IterChunks(arr, chunk_elems=None):
+    """Iterates over chunks (views) of arr, of at most chunk_elems elements (default: CHECK_CHUNK_ELEMS)
+    if arr is contiguous; otherwise, over chunks along the first axis (whole arr for 0D/1D arrays)"""
+    if chunk_elems is None:
+        chunk_elems = CHECK_CHUNK_ELEMS
+    if arr.ndim == 0:
+        yield arr.reshape(1)
+    elif arr.flags.c_contiguous or arr.flags.f_contiguous:
+        flat = arr.reshape(-1, order='C' if arr.flags.c_contiguous else 'F')
+        for i in range(0, flat.size, chunk_elems):
+            yield flat[i:i+chunk_elems]
+    else:
+        row_elems = max(1, arr[0].size if arr.shape[0] > 0 else 1)
+        rows = max(1, chunk_elems // row_elems)
+        for i in range(0, arr.shape[0], rows):
+            yield arr[i:i+rows]
     
 
 def AllIntInStr(my_string):
