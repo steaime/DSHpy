@@ -65,6 +65,24 @@ def test_kernel_does_not_share_convolve_kwargs():
     assert k2.convolve_kwargs['fillvalue'] == 0
 
 
+@pytest.mark.parametrize('ker_type, shape, padding', [('Gauss', (11, 7), False), ('Gauss', (5, 9), True),
+                                                      ('flat', (3, 5), False), ('flat', (7, 7), True),
+                                                      ('Gauss', (4, 6), True)])
+def test_separable_convolution(ker_type, shape, padding):
+    """Kernel.Convolve() (one 1D convolution per axis; convolve2d for even sizes) gives scipy.signal.convolve2d,
+    NaNs included"""
+    from scipy import signal
+    ker = K.Kernel()
+    ker.Initialize(shape, ker_type, {'sigma': (2.0, 1.5)} if ker_type == 'Gauss' else {}, padding=padding)
+    img = np.random.default_rng(1).random((40, 50))
+    img[12, 20] = np.nan
+    expected = signal.convolve2d(img, ker.ToMatrix(), mode=ker.convolveMode, **ker.convolve_kwargs)
+    res = ker.Convolve(img)
+    assert res.shape == expected.shape
+    np.testing.assert_allclose(res, expected, rtol=1e-12, atol=1e-14, equal_nan=True)
+    np.testing.assert_array_equal(np.isnan(res), np.isnan(expected))
+
+
 # ---------------------------------------------------------------- CorrMaps
 
 @pytest.fixture
@@ -224,28 +242,20 @@ def _parab(q):
 
 # ---------------------------------------------------------------- Coarse-grained correlation maps
 
-def _coarse_grain(cm, out, merge, **kw):
-    """Coarse-grains the correlation maps of cm with MIstack.CoarseGrain(): returns the merged file (merge=True)
-    or the folder of the coarse-grained maps (merge=False)"""
-    cg_path = os.path.join(out, 'cmaps_cg.dat') if merge else out
-    cm.GetCorrMaps().CoarseGrain(out_path=cg_path, merge=merge, n_threads=1, **kw)
-    cm.CloseMaps()
-    return cg_path
-
-
-def _forget_source(cg_path):
-    """Removes source_folder from the metadata of a merged file: as if it was coarse-grained before
-    MIstack.CoarseGrain() recorded it"""
-    from DSH import Config as cf
-    meta_fname = os.path.splitext(cg_path)[0] + '_metadata.ini'
-    meta = cf.Config(meta_fname)
-    meta.config.remove_option('CoarseGrain', 'source_folder')
-    meta.Export(meta_fname)
-
-
 def _block_mean(arr, b):
     ny, nx = arr.shape[0] // b, arr.shape[1] // b
     return arr[:ny * b, :nx * b].reshape(ny, b, nx, b).mean(axis=(1, 3))
+
+
+def _cg_reference(arr, bin_xy, bin_t):
+    """Average of a stack [t, y, x] on bin_t frames and bin_xy x bin_xy pixels (incomplete bins discarded)"""
+    nt, ny, nx = arr.shape[0] // bin_t, arr.shape[1] // bin_xy, arr.shape[2] // bin_xy
+    return arr[:nt * bin_t, :ny * bin_xy, :nx * bin_xy].reshape(nt, bin_t, ny, bin_xy, nx, bin_xy).mean(axis=(1, 3, 5))
+
+
+def _read_log(folder):
+    with open(os.path.join(folder, 'analysis_log.txt'), encoding='utf-8') as fh:
+        return fh.read()
 
 
 def test_load_merged_stack(tmp_path, write_mifile, speckle_stack, caplog):
@@ -271,107 +281,126 @@ def test_load_merged_stack(tmp_path, write_mifile, speckle_stack, caplog):
         st.CloseAll()
 
 
+def test_coarsegrain(tmp_path, write_mifile, speckle_stack):
+    """CorrMaps.CoarseGrain() writes a correlation map folder: frames imgRange[2] x bin_t images apart, pixels bin_x
+    times larger, maps averaged on the bins. The source maps are kept by default. CorrMaps.Compute() and
+    CoarseGrain() write in the analysis logs"""
+    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(4.25), _known_velocity(), n_img=24, img_step=2)
+    source = [np.asarray(m) for m in cm.ReadAllCorrMaps()]
+    cm.CloseMaps()
+    out = str(tmp_path / 'cg')
+    cg = cm.CoarseGrain(out, bin_x=2, bin_t=3, n_threads=1)
+    assert isinstance(cg, CM.CorrMaps) and cg.outFolder == out
+    assert cg.imgRange == [0, 24, 6] and cg.lagList == [1, 2, 4]
+    assert cg.outputShape == [4, 5, 6]
+    assert cg.coarseGrain['bin_x'] == 2 and cg.coarseGrain['bin_t'] == 3 and cg.coarseGrain['bin_tau'] == 1
+    assert cg.coarseGrain['source_folder'] == os.path.abspath(cm.outFolder)
+    np.testing.assert_allclose(cg.coarseGrain['frame_centers'], [2, 8, 14, 20])
+    maps = cg.ReadAllCorrMaps()
+    assert len(maps) == 4
+    for cg_map, src_map in zip(maps, source):
+        np.testing.assert_allclose(cg_map, _cg_reference(src_map, 2, 3), rtol=1e-5)
+    stack = cg.GetCorrMaps()
+    assert stack.IdxList == [0, 1, 2, 4]
+    assert stack.GetFPS() == pytest.approx(10.0 / 6) and stack.GetPixelSize() == pytest.approx(2 * cm.MIinput.GetPixelSize())
+    cg.CloseMaps()
+    # source maps kept (keep_original=True by default)
+    for lag in [0, 1, 2, 4]:
+        assert os.path.isfile(CM._corrmap_fname(cm.outFolder, lag))
+    assert not [f for f in os.listdir(out) if f.startswith('cg_tmp_')]
+    assert 'CorrMaps.Compute' in _read_log(cm.outFolder)
+    log = _read_log(out)
+    assert 'CorrMaps.CoarseGrain' in log and 'completed' in log and 'deleted' not in log
+
+
+def test_coarsegrain_lags(tmp_path, write_mifile, speckle_stack):
+    """Lag 0 (d0) is never averaged with other lags: with bin_tau=2, lags 1 and 2 give lag 2 (rounded mean), lag 4 is
+    discarded (incomplete group) and d0 is only averaged in space and time. With crop_roi and t_range"""
+    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(4.25), _known_velocity())
+    source = [np.asarray(m) for m in cm.ReadAllCorrMaps()]
+    cm.CloseMaps()
+    cg = cm.CoarseGrain(str(tmp_path / 'cg'), bin_x=2, bin_tau=2, t_range=[2, 10, 2], crop_roi=[2, 1, 8, 6], n_threads=1)
+    assert cg.lagList == [2] and cg.GetCorrMaps().IdxList == [0, 2]
+    assert cg.imgRange == [2, 10, 2] and cg.outputShape == [4, 3, 4]
+    assert cg.coarseGrain['source_lags_used'] == [1, 2]
+    assert sorted(f for f in os.listdir(str(tmp_path / 'cg')) if f.endswith('.dat')) == ['CorrMap_d0.dat', 'CorrMap_d0002.dat']
+    d0, lag2 = cg.ReadAllCorrMaps()
+    crop = lambda arr: arr[2:10:2, 1:7, 2:10]
+    np.testing.assert_allclose(d0, _cg_reference(crop(source[0]), 2, 1), rtol=1e-5)
+    np.testing.assert_allclose(lag2, _cg_reference(crop(0.5 * (source[1] + source[2])), 2, 1), rtol=1e-5)
+    cg.CloseMaps()
+
+
+def test_coarsegrain_delete_original(tmp_path, write_mifile, speckle_stack):
+    """keep_original=False: the source maps are deleted after coarse-graining (their configuration is kept), and the
+    deletion is written in both analysis logs. out_folder must be another folder than the source maps"""
+    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(4.25), _known_velocity())
+    with pytest.raises(ValueError, match='out_folder'):
+        cm.CoarseGrain(cm.outFolder, bin_x=2)
+    out = str(tmp_path / 'cg')
+    cg = cm.CoarseGrain(out, bin_x=2, keep_original=False, n_threads=1)
+    assert not [f for f in os.listdir(cm.outFolder) if f.startswith('CorrMap_d')]
+    assert os.path.isfile(os.path.join(cm.outFolder, 'CorrMapsConfig.ini'))
+    assert len(cg.ReadAllCorrMaps()) == 4
+    cg.CloseMaps()
+    assert 'deleted' in _read_log(cm.outFolder) and 'deleted' in _read_log(out)
+
+
+def test_coarsegrained_reload_and_compute(tmp_path, write_mifile, speckle_stack):
+    """LoadFromConfig() loads coarse-grained maps with their coarse-graining parameters. Compute() of coarse-grained
+    maps computes the source maps from the images in a temporary folder and coarse-grains them: the same maps"""
+    data = speckle_stack(n_img=10, shape=(30, 34)).astype(np.float32)
+    data[1::2] = 0.8 * data[::2] + 0.2 * data[1::2]
+    mi = write_mifile(data)
+    cm = CM.CorrMaps(mi, str(tmp_path / 'cmaps'), lagList=[1, 2, 3], convKernel=gauss_kernel((5, 5), (1.5, 1.5)),
+                     imgRange=[0, 10, 1])
+    cm.Compute()
+    out = str(tmp_path / 'cg')
+    cg = cm.CoarseGrain(out, bin_x=3, bin_y=2, bin_t=2, bin_tau=2, n_threads=1)
+    expected = [np.asarray(m) for m in cg.ReadAllCorrMaps()]
+    cg.CloseMaps()
+    cm.CloseMaps()
+
+    reloaded = CM.LoadFromConfig(os.path.join(out, 'CorrMapsConfig.ini'))
+    assert reloaded.coarseGrain == cg.coarseGrain
+    assert reloaded.outputShape == cg.outputShape == [5, 13, 10]
+    assert reloaded.imgRange == cg.imgRange == [0, 10, 2] and reloaded.lagList == [2]
+    for exp, rel in zip(expected, reloaded.ReadAllCorrMaps()):
+        np.testing.assert_array_equal(rel, exp)
+    reloaded.CloseMaps()
+
+    for fname in os.listdir(out):
+        if fname.startswith('CorrMap_d'):
+            os.remove(os.path.join(out, fname))
+    maps = cg.Compute(return_maps=True)
+    for exp, cur in zip(expected, maps):
+        np.testing.assert_allclose(cur, exp, rtol=1e-5, equal_nan=True)
+    assert sorted(os.listdir(out)) == ['CorrMap_d0.dat', 'CorrMap_d0002.dat', 'CorrMapsConfig.ini', 'analysis_log.txt']
+    assert CM.LoadFromConfig(os.path.join(out, 'CorrMapsConfig.ini')).coarseGrain['source_folder'] == os.path.abspath(cm.outFolder)
+    with pytest.raises(ValueError, match='save_tRange'):
+        cg.Compute(save_tRange=[0, 2])
+    cg.CloseMaps()
+
+
 @pytest.mark.filterwarnings('ignore:Lag times')
-@pytest.mark.parametrize('merge', [True, False])
-def test_coarsegrained_ratemaps(tmp_path, write_mifile, speckle_stack, merge):
-    """Correlation maps computed every 2 images, coarse-grained with bin_t=3 and loaded with CorrMaps.LoadCoarseGrained(),
-    are 6 images apart. RateMaps gives back the velocities (averaged on the bins of 2x2 pixels), and writes its
-    output next to the coarse-grained maps"""
+def test_coarsegrained_ratemaps(tmp_path, write_mifile, speckle_stack):
+    """RateMaps on coarse-grained maps (6 images apart: lags 1, 2, 4 are not multiples, so delays are one-sided)
+    give back the velocities averaged on the bins of 2x2 pixels, and write next to the coarse-grained maps.
+    ComputeMultiproc() gives the same maps, and RateMaps.LoadFromConfig() loads the coarse-grained maps back"""
     q, v = 4.25, _known_velocity()
     cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v, n_img=24, img_step=2)
     cg_folder = str(tmp_path / 'cg')
-    cg_maps = CM.LoadCoarseGrained(_coarse_grain(cm, cg_folder, merge, bin_x=2, bin_t=3))
-    assert isinstance(cg_maps, CM.CorrMaps)
-    assert cg_maps.imgRange == [0, 24, 6] and cg_maps.lagList == [1, 2, 4]
-    # Configuration of the source maps, found in the source_folder recorded by MIstack.CoarseGrain()
-    assert cg_maps.Kernel is not None and cg_maps.imgsMetadata is not None
+    cg_maps = cm.CoarseGrain(cg_folder, bin_x=2, bin_t=3, n_threads=1)
     rate_maps = RM.RateMaps(cg_maps, q_value=q)
+    assert not rate_maps.UsesBothSigns()
     rmaps = rate_maps.Compute(return_maps=True)
     assert rmaps.shape == (4, 5, 6)
     np.testing.assert_allclose(rmaps, np.broadcast_to(_block_mean(v, 2), rmaps.shape), rtol=0.01)
     assert rate_maps.GetFPS() == pytest.approx(10.0 / 6)
     for fname in ['_rateMap.dat', 'RateMapsConfig.ini']:
         assert os.path.isfile(os.path.join(cg_folder, fname)), fname
-    with pytest.raises(NotImplementedError):
-        cg_maps.Compute()
-
-
-@pytest.mark.filterwarnings('ignore:Lag times')
-def test_coarsegrained_image_step(tmp_path, write_mifile, speckle_stack, caplog):
-    """Files coarse-grained without source_folder: the image step of the source maps comes from corrmaps_config or
-    img_step. Without them, 1 is assumed, with a warning (here, time delays are then twice too long)"""
-    import logging
-    q, v = 4.25, _known_velocity()
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v, n_img=24, img_step=2)
-    cg_path = _coarse_grain(cm, str(tmp_path / 'cg'), True, bin_t=3)
-    _forget_source(cg_path)
-    expected = np.broadcast_to(v.reshape(-1, 1), (v.size, 4))
-    with caplog.at_level(logging.WARNING, logger='DSH.CorrMaps'):
-        cg_maps = CM.LoadCoarseGrained(cg_path)
-    assert 'img_step' in caplog.text
-    assert cg_maps.imgRange[2] == 3 and cg_maps.Kernel is None
-    rates = RM.RateMaps(cg_maps, q_value=q).ProcessPixels([0, 0], v.size)['rate']
-    np.testing.assert_allclose(rates, 0.5 * expected, rtol=0.01)
-    for kw in [{'corrmaps_config': os.path.join(cm.outFolder, 'CorrMapsConfig.ini')}, {'img_step': 2}]:
-        cg_maps = CM.LoadCoarseGrained(cg_path, **kw)
-        assert cg_maps.imgRange[2] == 6
-        rates = RM.RateMaps(cg_maps, q_value=q).ProcessPixels([0, 0], v.size)['rate']
-        np.testing.assert_allclose(rates, expected, rtol=0.01)
-
-
-def test_coarsegrained_without_zero_lag(tmp_path, write_mifile, speckle_stack, caplog):
-    """Maps coarse-grained without lag 0 (excludeIdxs=[0]) give back the rates. Coarse-graining lag 0 with other lags
-    (bin_tau>1) gives a warning when the maps are loaded"""
-    import logging
-    q, v = 4.25, _known_velocity()
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v)
-    expected = np.broadcast_to(v.reshape(-1, 1), (v.size, 12))
-    kw = dict(signed_lags=True, method='linfit')
-    with caplog.at_level(logging.WARNING, logger='DSH.CorrMaps'):
-        CM.LoadCoarseGrained(_coarse_grain(cm, str(tmp_path / 'cg_tau'), True, bin_tau=2))
-    assert 'excludeIdxs=[0]' in caplog.text
-
-    cg_maps = CM.LoadCoarseGrained(_coarse_grain(cm, str(tmp_path / 'cg'), True, excludeIdxs=[0]))
-    assert cg_maps.GetCorrMaps().IdxList == [1, 2, 4]
-    res = RM.RateMaps(cg_maps, q_value=q, **kw).ProcessPixels([0, 0], v.size)
-    np.testing.assert_allclose(res['rate'], expected, rtol=0.01)
-    assert res['mask'].shape == (v.size, 7, 12)   # lags -4, -2, -1, 0, 1, 2, 4
-
-
-@pytest.mark.filterwarnings('ignore:Lag times')
-def test_coarsegrained_multiproc_and_reload(tmp_path, write_mifile, speckle_stack):
-    """RateMaps.ComputeMultiproc() on coarse-grained maps: every process loads them from the RateMapsConfig.ini written
-    in outFolder, with their image step (here given with img_step: the source maps are unknown).
-    RateMaps.LoadFromConfig() loads them back from RateMapsConfig.ini"""
-    from DSH import Config as cf
-    q, v = 4.25, _known_velocity(shape=(7, 11))
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v, n_img=24, img_step=2)
-    cg_path = _coarse_grain(cm, str(tmp_path / 'cg'), True, bin_t=3)
-    _forget_source(cg_path)
-    cg_maps = CM.LoadCoarseGrained(cg_path, img_step=2)
-    out = cg_maps.outFolder
-    single = RM.RateMaps(cg_maps, q_value=q).Compute(return_maps=True)
     multi = RM.RateMaps(cg_maps, q_value=q).ComputeMultiproc(2, return_maps=True)
-    np.testing.assert_array_equal(multi, single)
-    np.testing.assert_allclose(multi, np.broadcast_to(v, multi.shape), rtol=0.01)
-    # paths relative to outFolder, so that the folder can be moved
-    assert cf.Config(os.path.join(out, 'RateMapsConfig.ini')).Get(CM.COARSEGRAIN_SECTION, 'cg_path') == 'cmaps_cg.dat'
-    reloaded = RM.LoadFromConfig(os.path.join(out, 'RateMapsConfig.ini'), out)
-    assert isinstance(reloaded.corr_maps, CM.CoarseGrainedCorrMaps)
-    assert reloaded.corr_maps.imgRange == [0, 24, 6]
-    np.testing.assert_allclose(reloaded.ProcessPixels([2, 3])['rate'], v[2, 3], rtol=0.01)
-
-
-@pytest.mark.filterwarnings('ignore:Lag times')
-def test_coarsegrained_out_folder(tmp_path, write_mifile, speckle_stack):
-    """Maps coarse-grained into the folder of the source correlation maps: their rate maps would overwrite those of
-    the source maps (and ComputeMultiproc() would read the source maps), so another outFolder is needed"""
-    q, v = 4.25, _known_velocity(shape=(8, 10))
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v)
-    cg_path = _coarse_grain(cm, cm.outFolder, True, bin_t=2)
-    with pytest.raises(ValueError, match='outFolder'):
-        CM.LoadCoarseGrained(cg_path)
-    out = str(tmp_path / 'cg_rates')
-    RM.RateMaps(CM.LoadCoarseGrained(cg_path, outFolder=out), q_value=q).Compute()
-    assert os.path.isfile(os.path.join(out, '_rateMap.dat'))
-    assert not os.path.isfile(os.path.join(cm.outFolder, '_rateMap.dat'))
+    np.testing.assert_array_equal(multi, rmaps)
+    reloaded = RM.LoadFromConfig(os.path.join(cg_folder, 'RateMapsConfig.ini'), cg_folder)
+    assert reloaded.corr_maps.coarseGrain == cg_maps.coarseGrain
+    np.testing.assert_allclose(reloaded.ProcessPixels([2, 3])['rate'], _block_mean(v, 2)[2, 3], rtol=0.01)

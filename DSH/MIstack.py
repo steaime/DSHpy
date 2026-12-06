@@ -763,7 +763,7 @@ class MIstack():
         bin_t, bin_tau (after eventual adaptation), zRange, ROI, idx_used (original lags read),
         idx_out (lag index assigned to each lagtime), frame_centers (central time of each
         time bin, in original image units) and source_folder (folder of the coarse-grained MIfiles).
-        Coarse-grained correlation maps can be loaded with CorrMaps.LoadCoarseGrained()
+        Correlation maps are coarse-grained with CorrMaps.CoarseGrain(), which writes a correlation map folder
         """
         assert self._loaded, 'MIstack needs to be loaded first'
         bin_x = int(bin_x)

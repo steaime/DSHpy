@@ -1,8 +1,9 @@
 import os
+import shutil
 import logging
+import tempfile
 import numpy as np
 import time
-from scipy import signal
 from DSH import Kernel as DSHker
 from DSH import Config as cf
 from DSH import MIfile as MI
@@ -11,9 +12,11 @@ from DSH import SharedFunctions as sf
 
 logger = logging.getLogger(__name__)
 
-# Section of the configuration of coarse-grained correlation maps (CoarseGrainedCorrMaps.ExportConfiguration())
-# that tells where they are. LoadFromConfig() loads a CoarseGrainedCorrMaps if a configuration file has it
-COARSEGRAIN_SECTION = 'coarsegrained_maps'
+# Section of the configuration of coarse-grained correlation maps (CorrMaps.CoarseGrain())
+COARSEGRAIN_SECTION = 'coarsegrain_parameters'
+# types of its entries (source_folder: str)
+_COARSEGRAIN_TYPES = {'bin_x': int, 'bin_y': int, 'bin_t': int, 'bin_tau': int, 't_range': int, 'crop_roi': int,
+                      'source_lags': int, 'source_img_range': int, 'source_lags_used': int, 'frame_centers': float}
 
 
 def LoadFromConfig(ConfigFile, outFolder=None):
@@ -28,86 +31,35 @@ def LoadFromConfig(ConfigFile, outFolder=None):
 
     Returns
     -------
-    a CorrMaps object with an "empty" image MIfile (containing metadata but no actual image data)
-    if the configuration describes coarse-grained correlation maps (section [coarsegrained_maps], written by
-    CoarseGrainedCorrMaps.ExportConfiguration()), a CoarseGrainedCorrMaps object. Relative paths in that
-    section are relative to outFolder
+    a CorrMaps object with an "empty" image MIfile (containing metadata but no actual image data).
+    Coarse-grained correlation maps (section [coarsegrain_parameters], see CorrMaps.CoarseGrain()) are loaded
+    with their coarse-graining parameters
     """
     config = cf.Config(ConfigFile)
     if (outFolder is None):
         outFolder = config.Get('corrmap_parameters', 'out_folder')
-    if config.HasSection(COARSEGRAIN_SECTION):
-        return _LoadCoarseGrainedFromConfig(config, outFolder)
     kernel_specs = DSHker.Kernel(config.ToDict(section='kernel'))
+    coarse_grain = None
+    if config.HasSection(COARSEGRAIN_SECTION):
+        coarse_grain = {key: config.Get(COARSEGRAIN_SECTION, key, cast_type=_COARSEGRAIN_TYPES.get(key, None))
+                        for key in config.ToDict(section=COARSEGRAIN_SECTION)}
     return CorrMaps(MI.MIfile(None,config.ToDict(section='imgs_metadata')),\
                             outFolder, config.Get('corrmap_parameters', 'lags', [], int),\
                             kernel_specs, config.Get('corrmap_parameters', 'img_range', None, int),\
-                            config.Get('corrmap_parameters', 'crop_roi', None, int))
+                            config.Get('corrmap_parameters', 'crop_roi', None, int), coarse_grain=coarse_grain)
 
 
-def LoadCoarseGrained(cg_path, outFolder=None, corrmaps_config=None, img_step=None,
-                      metadata_fname=None, mi_prefix='cg_', mi_ext='.dat'):
-    """Loads correlation maps coarse-grained with MIstack.CoarseGrain(), to be read like CorrMaps
-    and used as input of RateMaps
-
-    Example: correlation maps of a CorrMaps object cm, coarse-grained into one file:
-        cm.GetCorrMaps().CoarseGrain(bin_x=4, bin_t=10, out_path='cg/cmaps.dat', merge=True)
-        cg_maps = LoadCoarseGrained('cg/cmaps.dat')
-        rate_maps = RateMaps.RateMaps(cg_maps, ...)
-
-    Parameters: see CoarseGrainedCorrMaps
-
-    Returns
-    -------
-    CoarseGrainedCorrMaps object
-    """
-    return CoarseGrainedCorrMaps(cg_path, outFolder=outFolder, corrmaps_config=corrmaps_config, img_step=img_step,
-                                 metadata_fname=metadata_fname, mi_prefix=mi_prefix, mi_ext=mi_ext)
-
-
-def _path_for_config(path, folder):
-    """path relative to folder if it is inside it (so that the two can be moved together), absolute otherwise"""
-    path = os.path.abspath(path)
-    try:
-        rel_path = os.path.relpath(path, os.path.abspath(folder))
-    except ValueError:
-        # Windows: path and folder on different drives
-        return path
-    if rel_path == os.pardir or rel_path.startswith(os.pardir + os.sep):
-        return path
-    return rel_path
-
-
-def _same_path(path1, path2):
-    return os.path.normcase(os.path.abspath(path1)) == os.path.normcase(os.path.abspath(path2))
-
-
-def _LoadCoarseGrainedFromConfig(config, outFolder):
-    """Restores the CoarseGrainedCorrMaps described by a configuration (Config object) written by
-    CoarseGrainedCorrMaps.ExportConfiguration(). Relative paths are relative to outFolder"""
-    def _get_path(key):
-        return sf.GetAbsolutePath(config.Get(COARSEGRAIN_SECTION, key, None, str), root_path=outFolder)
-    res = CoarseGrainedCorrMaps(_get_path('cg_path'), outFolder=outFolder, metadata_fname=_get_path('metadata_file'),
-                                img_step=config.Get(COARSEGRAIN_SECTION, 'img_step', 1, int),
-                                # StrParse() reads an empty string as None
-                                mi_prefix=config.Get(COARSEGRAIN_SECTION, 'mi_prefix', '', str) or '',
-                                mi_ext=config.Get(COARSEGRAIN_SECTION, 'mi_ext', '', str) or '')
-    # Information on the source correlation maps, which may not be available any more
-    res.imgRange = config.Get('corrmap_parameters', 'img_range', res.imgRange, int)
-    res.cropROI = config.Get('corrmap_parameters', 'crop_roi', res.cropROI, int)
-    if config.HasSection('kernel'):
-        res.Kernel = DSHker.Kernel(config.ToDict(section='kernel'))
-    if config.HasSection('imgs_metadata'):
-        res.imgsMetadata = config.ToDict(section='imgs_metadata')
-    return res
+def _corrmap_fname(folder, lag):
+    """Name of the file of the correlation maps of a lag (lag 0: d0, the contrast)"""
+    return os.path.join(folder, 'CorrMap_d0.dat' if lag == 0 else 'CorrMap_d' + str(int(lag)).zfill(4) + '.dat')
 
 
 class CorrMaps():
     """ Class to compute correlation maps from a MIfile """
     
-    def __init__(self, MIin, outFolder, lagList, convKernel, imgRange=None, cropROI=None):
+    def __init__(self, MIin, outFolder, lagList, convKernel, imgRange=None, cropROI=None, coarse_grain=None):
         """Initialize CorrMaps
-        
+                
         Parameters
         ----------
         MIin       : input multi image file (MIfile class) or stack of files (MIstack class)
@@ -120,6 +72,9 @@ class CorrMaps():
                      if None, all images will be analyzed
         cropROI    : ROI to be analyzed: [topleftx, toplefty, width, height]
                      if None, full images will be analyzed
+        coarse_grain : None, or dict with the parameters of coarse-grained maps (see CoarseGrain()).
+                     Coarse-grained maps have one frame every imgRange[2] images, and they are smaller
+                     than the maps computed from the images by the bins
         """
         self.MIinput = MIin
         self.outFolder = outFolder
@@ -139,14 +94,21 @@ class CorrMaps():
             self.outputShape = [self.imgNumber, self.inputShape[1], self.inputShape[2]]
         else:
             self.outputShape = [self.imgNumber, self.inputShape[1] - convKernel.Shape[0] + 1, self.inputShape[2] - convKernel.Shape[1] + 1]
+        px_size = self.MIinput.GetPixelSize()
+        self.coarseGrain = None
+        if coarse_grain is not None:
+            self.coarseGrain = dict(coarse_grain)
+            cg_roi = self.coarseGrain['crop_roi']
+            self.outputShape = [self.imgNumber, int(cg_roi[3]) // int(self.coarseGrain['bin_y']), int(cg_roi[2]) // int(self.coarseGrain['bin_x'])]
+            px_size *= int(self.coarseGrain['bin_x'])
         self.outMetaData = {
                 'hdr_len' : 0,
                 'shape' : self.outputShape,
                 'px_format' : 'f',
                 'fps' : self.MIinput.GetFPS()*1.0/self.imgRange[2],
-                'px_size' : self.MIinput.GetPixelSize()
+                'px_size' : px_size
                 }
-    
+
         self.cmapStack = None
 
     def __repr__(self):
@@ -172,6 +134,10 @@ class CorrMaps():
         str_res += '\n| image range     : ' + str(self.imgRange)
         str_res += '\n| crop ROI        : ' + str(self.cropROI)
         str_res += '\n| Kernel          : ' + str(self.Kernel)
+        if self.coarseGrain is not None:
+            str_res += '\n| coarse-grained  : bin_x=' + str(self.coarseGrain['bin_x']) + ', bin_y=' + str(self.coarseGrain['bin_y']) +\
+                       ', bin_t=' + str(self.coarseGrain['bin_t']) + ', bin_tau=' + str(self.coarseGrain['bin_tau']) +\
+                       ', from ' + str(self.coarseGrain['source_folder'])
         str_res += '\n|-----------------+---------------'
         return str_res
     
@@ -191,6 +157,8 @@ class CorrMaps():
         # Let's set the first self.imgNumber elements of this list with t1 image indexes:
         for cur_t in t1_list:
             self.UniqueIdx.append(cur_t)
+        # position of every image index in self.UniqueIdx (a dict: list.index() made this quadratic)
+        pos = {t: i for i, t in enumerate(self.UniqueIdx)}
         # Now let's populate it with eventual t2 image indexes that are not already in there:
         for tidx in range(self.imgNumber):
             cur_t1 = t1_list[tidx]
@@ -198,9 +166,10 @@ class CorrMaps():
                 self.imgIdx[tidx, lidx, 0] = tidx
                 cur_t2 = cur_t1 + self.lagList[lidx]
                 if cur_t2 < self.MIinput.ImageNumber():
-                    if cur_t2 not in self.UniqueIdx:
+                    if cur_t2 not in pos:
+                        pos[cur_t2] = len(self.UniqueIdx)
                         self.UniqueIdx.append(cur_t2)
-                    self.imgIdx[tidx, lidx, 1] = self.UniqueIdx.index(cur_t2)
+                    self.imgIdx[tidx, lidx, 1] = pos[cur_t2]
                 else:
                     self.imgIdx[tidx, lidx, 1] = -1
     
@@ -220,11 +189,14 @@ class CorrMaps():
                                                },
                         'kernel' : self.Kernel.ToDict(),
                        }
+        if self.coarseGrain is not None:
+            dict_to_exp[COARSEGRAIN_SECTION] = dict(self.coarseGrain)
         if cmapcalc_params is not None:
             dict_to_exp['cmapcalc_parameters'] = cmapcalc_params
         return dict_to_exp
 
     def ExportConfiguration(self, cmapcalc_params=None):
+        sf.CheckCreateFolder(self.outFolder)
         cf.ExportDict(self.GetConfiguration(cmapcalc_params), os.path.join(self.outFolder, 'CorrMapsConfig.ini'))
         
     def Compute(self, silent=True, return_maps=False, save_tRange=None, save_autocorr=True, trim_endNaNs=False):
@@ -250,11 +222,23 @@ class CorrMaps():
                       file will overestimate that of the saved correlation maps, which will depend on the time delay
                       (set this to True to optimize disk space)
                 
+        Coarse-grained correlation maps (see CoarseGrain()) are computed from the images: the source correlation maps
+        are computed in a temporary folder (with save_autocorr and trim_endNaNs), and coarse-grained in self.outFolder
+
         Returns
         -------
         res_4D : list of correlation maps (np.float32), if return_maps==True
         """
-        
+        if self.coarseGrain is not None:
+            return self._ComputeCoarseGrained(silent=silent, return_maps=return_maps, save_tRange=save_tRange,
+                                              save_autocorr=save_autocorr, trim_endNaNs=trim_endNaNs)
+        log_params = {'lags': self.lagList, 'img_range': self.imgRange, 'crop_roi': self.cropROI, 'kernel': str(self.Kernel)}
+        with sf.LogAnalysisStep(self.outFolder, 'CorrMaps.Compute', log_params):
+            return self._Compute(silent=silent, return_maps=return_maps, save_tRange=save_tRange,
+                                 save_autocorr=save_autocorr, trim_endNaNs=trim_endNaNs)
+
+    def _Compute(self, silent=True, return_maps=False, save_tRange=None, save_autocorr=True, trim_endNaNs=False):
+        """Computes correlation maps from the images: see Compute()"""
         strMsg = 'Computing correlation maps '
         if save_tRange is None:
             strMsg += 'on whole input range:'
@@ -278,29 +262,28 @@ class CorrMaps():
         AvgIntensity = np.empty([self.inputShape[0], self.outputShape[1], self.outputShape[2]])
         # This will contain autocorrelation data ("d0")
         AutoCorr = np.empty(self.outputShape)
-        # 2D Kernel to convolve to spatially average images
-        ker2D = self.Kernel.ToMatrix()
+        # Images are convolved with the kernel (Kernel.Convolve(): separable kernels, two 1D passes)
         # This is to properly normalize correlations at the edges
-        ConvNorm = signal.convolve2d(np.ones_like(Intensity[0]), ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
+        ConvNorm = self.Kernel.Convolve(np.ones_like(Intensity[0]))
         # Now load all images we need
         self.MIinput.OpenForReading()
-        for utidx in range(len(self.UniqueIdx)):  
+        for utidx in range(len(self.UniqueIdx)):
             Intensity[utidx] = self.MIinput.GetImage(img_idx=self.UniqueIdx[utidx], cropROI=self.cropROI)
-            AvgIntensity[utidx] = signal.convolve2d(Intensity[utidx], ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
+            AvgIntensity[utidx] = self.Kernel.Convolve(Intensity[utidx])
             if (self.Kernel.convolveMode=='same'):
-                AvgIntensity[utidx] = np.true_divide(AvgIntensity[utidx], ConvNorm)
+                AvgIntensity[utidx] /= ConvNorm
         self.MIinput.Close()
         
         if not silent:
             print('  STEP 2: Computing contrast...')
         for tidx in range(self.outputShape[0]):
-            AutoCorr[tidx] = signal.convolve2d(np.square(Intensity[self.imgIdx[tidx,0,0]]),\
-                                               ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
+            AutoCorr[tidx] = self.Kernel.Convolve(np.square(Intensity[self.imgIdx[tidx,0,0]]))
             if (self.Kernel.Padding):
-                AutoCorr[tidx] = np.true_divide(AutoCorr[tidx], ConvNorm)
-            AutoCorr[tidx] = np.subtract(np.true_divide(AutoCorr[tidx], np.square(AvgIntensity[tidx])),1)
+                AutoCorr[tidx] /= ConvNorm
+            AutoCorr[tidx] /= np.square(AvgIntensity[tidx])
+            AutoCorr[tidx] -= 1
         if save_autocorr:
-            MI.MIfile(os.path.join(self.outFolder, 'CorrMap_d0.dat'), self.outMetaData).WriteData(AutoCorr)
+            MI.MIfile(_corrmap_fname(self.outFolder, 0), self.outMetaData).WriteData(AutoCorr)
         
         if not silent:
             print('  STEP 3: Computing correlations...')
@@ -319,18 +302,17 @@ class CorrMaps():
                     # (index -1 must not be used as a Python index, it would pick the last image)
                     CorrMap[tidx] = np.nan
                 elif tidx < CorrMap.shape[0]:
-                    CorrMap[tidx] = signal.convolve2d(np.multiply(Intensity[self.imgIdx[save_tList[tidx],lidx,0]], Intensity[self.imgIdx[save_tList[tidx],lidx,1]]),\
-                                                      ker2D, mode=self.Kernel.convolveMode, **self.Kernel.convolve_kwargs)
+                    idx1, idx2 = self.imgIdx[save_tList[tidx],lidx,0], self.imgIdx[save_tList[tidx],lidx,1]
+                    cur_corr = self.Kernel.Convolve(np.multiply(Intensity[idx1], Intensity[idx2]))
                     if (self.Kernel.Padding):
-                        CorrMap[tidx] = np.true_divide(CorrMap[tidx], ConvNorm)
-                    CorrMap[tidx] = np.true_divide(np.subtract(np.true_divide(CorrMap[tidx],\
-                                                                               np.multiply(AvgIntensity[self.imgIdx[save_tList[tidx],lidx,0]],\
-                                                                                           AvgIntensity[self.imgIdx[save_tList[tidx],lidx,1]])),\
-                                                                1),\
-                                                    AutoCorr[save_tList[tidx]])
-                                                    # NOTE: in principle a better normalization for CorrMap is with
-                                                    #       0.5 * (AutoCorr[t] + AutoCorr[t+tau])
-            MI.MIfile(os.path.join(self.outFolder, 'CorrMap_d' + str(self.lagList[lidx]).zfill(4) + '.dat'), self.outMetaData).WriteData(CorrMap)
+                        cur_corr /= ConvNorm
+                    cur_corr /= np.multiply(AvgIntensity[idx1], AvgIntensity[idx2])
+                    cur_corr -= 1
+                    # NOTE: in principle a better normalization for CorrMap is with
+                    #       0.5 * (AutoCorr[t] + AutoCorr[t+tau])
+                    cur_corr /= AutoCorr[save_tList[tidx]]
+                    CorrMap[tidx] = cur_corr
+            MI.MIfile(_corrmap_fname(self.outFolder, self.lagList[lidx]), self.outMetaData).WriteData(CorrMap)
             if return_maps:
                 res_4D.append(np.asarray(CorrMap, dtype=np.float32))
 
@@ -342,6 +324,122 @@ class CorrMaps():
         else:
             return None
     
+    def CoarseGrain(self, out_folder, bin_x=1, bin_y=None, bin_t=1, bin_tau=None, t_range=None, crop_roi=None,
+                    keep_original=True, n_threads=None, max_ram_gb=16.0):
+        """Coarse-grains the correlation maps (with MIstack.CoarseGrain()): averages on bin_y x bin_x pixels,
+        bin_t frames and bin_tau lags
+
+        The coarse-grained maps form a normal correlation map folder (CorrMap_d*.dat and CorrMapsConfig.ini, which records
+        the coarse-graining in the section [coarsegrain_parameters]), which can be used as input of RateMaps or RatioMaps.
+        Their frames are imgRange[2] x bin_t x t_range[2] images apart, their pixels bin_x times larger.
+        The maps of lag 0 (d0) are never averaged with other lags. Lag times of maps averaged on bin_tau lags are the
+        (rounded) average of these lags, in images.
+
+        Parameters
+        ----------
+        out_folder : folder of the coarse-grained maps (must be another folder than self.outFolder)
+        bin_x, bin_y : number of pixels averaged along x (columns) and y (rows). bin_y=None: bin_y=bin_x.
+                       Pixels beyond the last complete bin are discarded
+        bin_t : number of consecutive frames averaged (the last incomplete bin is discarded)
+        bin_tau : number of consecutive lags averaged (None: 1). The last incomplete group is discarded
+        t_range : frames of the correlation maps to coarse-grain [start, stop, step]. None: all
+        crop_roi : region of the correlation maps to coarse-grain [topleftx, toplefty, width, height]. None: all
+        keep_original : if False, the correlation maps of self.outFolder (CorrMap_d*.dat) are deleted once the
+                        coarse-grained maps are written (their configuration is kept), and the deletion is written in
+                        the analysis logs of both folders
+        n_threads, max_ram_gb : see MIstack.CoarseGrain()
+
+        Returns
+        -------
+        CorrMaps object of the coarse-grained maps
+        """
+        if os.path.normcase(os.path.abspath(out_folder)) == os.path.normcase(os.path.abspath(self.outFolder)):
+            raise ValueError('CorrMaps.CoarseGrain(): out_folder must be another folder than the one of the correlation maps ({0})'.format(self.outFolder))
+        log_params = {'bin_x': bin_x, 'bin_y': bin_y, 'bin_t': bin_t, 'bin_tau': bin_tau, 't_range': t_range, 'crop_roi': crop_roi,
+                      'keep_original': keep_original, 'source': self.outFolder}
+        with sf.LogAnalysisStep(out_folder, 'CorrMaps.CoarseGrain', log_params) as log_step:
+            res = self._CoarseGrain(out_folder, bin_x, bin_y, bin_t, bin_tau, t_range, crop_roi, n_threads, max_ram_gb)
+            if not keep_original:
+                deleted = [mi.FileName for mi in self.GetCorrMaps(openMIfiles=False).MIfiles if mi is not None]
+                self.CloseMaps()
+                for fname in deleted:
+                    os.remove(fname)
+                msg = '{0} correlation map files of {1} deleted (keep_original=False)'.format(len(deleted), self.outFolder)
+                log_step.Note(msg)
+                sf.WriteAnalysisLog(self.outFolder, 'CorrMaps.CoarseGrain', 'note', msg + ', after coarse-graining them in ' + str(out_folder))
+        return res
+
+    def _CoarseGrain(self, out_folder, bin_x=1, bin_y=None, bin_t=1, bin_tau=None, t_range=None, crop_roi=None,
+                     n_threads=None, max_ram_gb=16.0, source_folder=None):
+        """Coarse-grains the correlation maps in out_folder (see CoarseGrain()). Returns the CorrMaps object of the
+        coarse-grained maps, whose configuration records source_folder (default: self.outFolder) as the source folder"""
+        stack = self.GetCorrMaps()
+        lags = [int(l) for l in stack.IdxList if l != 0]
+        if len(lags) == 0:
+            raise IOError('CorrMaps.CoarseGrain(): no correlation maps with nonzero lag in ' + str(self.outFolder))
+        t_range = [int(v) for v in MI.Validate_zRange(t_range, stack.ImgsPerMIfile)]
+        crop_roi = [int(v) for v in MI.ValidateROI(None if crop_roi is None else list(crop_roi), stack.ImageShape(), replaceNone=True)]
+        sf.CheckCreateFolder(out_folder)
+        cg_kw = dict(bin_x=bin_x, bin_y=bin_y, bin_t=bin_t, zRange=t_range, cropROI=crop_roi, open_files=False,
+                     n_threads=n_threads, max_ram_gb=max_ram_gb)
+        with tempfile.TemporaryDirectory(dir=out_folder, prefix='cg_tmp_') as tmp_dir:
+            # lag 0 (d0) on its own: it is never averaged with other lags
+            parts = [([0], 1, os.path.join(tmp_dir, 'd0'))] if 0 in stack.IdxList else []
+            parts.append((lags, bin_tau, os.path.join(tmp_dir, 'lags')))
+            cg_lags = []
+            for idx_list, cur_bin_tau, part_folder in parts:
+                stack.CoarseGrain(bin_tau=cur_bin_tau, out_path=part_folder, out_prefix='cg_', idx_list=idx_list, **cg_kw)
+                part_meta = cf.Config(os.path.join(part_folder, 'cg_metadata.ini'))
+                cg_info = {key: part_meta.Get('CoarseGrain', key) for key in part_meta.ToDict(section='CoarseGrain')}
+                cg_meta = {key: part_meta.Get('MIfile', key) for key in part_meta.ToDict(section='MIfile')}
+                # file names of MIstack.CoarseGrain(): prefix + lag zero-padded to the digits of the largest lag
+                width = len(str(max(cg_info['idx_out'])))
+                for idx_out in cg_info['idx_out']:
+                    os.replace(os.path.join(part_folder, 'cg_' + str(int(idx_out)).zfill(width) + '.dat'),
+                               _corrmap_fname(out_folder, idx_out))
+                    if idx_out != 0:
+                        cg_lags.append(int(idx_out))
+                if idx_list != [0]:
+                    lag_info = cg_info
+        # Coarse-grained maps: frames imgRange[2] * t_range[2] * bin_t images apart
+        n_frames, (y_bins, x_bins) = int(cg_meta['shape'][0]), (int(lag_info['bin_y']), int(lag_info['bin_x']))
+        cg_step = int(self.imgRange[2]) * t_range[2] * int(lag_info['bin_t'])
+        first_img = int(self.imgRange[0]) + t_range[0] * int(self.imgRange[2])
+        coarse_grain = {'bin_x': x_bins, 'bin_y': y_bins, 'bin_t': int(lag_info['bin_t']), 'bin_tau': int(lag_info['bin_tau']),
+                        't_range': t_range, 'crop_roi': crop_roi,
+                        'source_folder': os.path.abspath(self.outFolder if source_folder is None else source_folder),
+                        'source_lags': list(self.lagList), 'source_img_range': list(self.imgRange),
+                        'source_lags_used': [int(l) for l in lag_info['idx_used']],
+                        # image index at the center of every frame (the frames start at the images of img_range)
+                        'frame_centers': [first_img + (j + (int(lag_info['bin_t']) - 1) / (2.0 * int(lag_info['bin_t']))) * cg_step
+                                          for j in range(n_frames)]}
+        img_stop = min(first_img + n_frames * cg_step, int(self.MIinput.ImageNumber()))
+        res = CorrMaps(self.MIinput, out_folder, sorted(cg_lags), self.Kernel, [first_img, img_stop, cg_step],
+                       self.cropROI, coarse_grain=coarse_grain)
+        res.ExportConfiguration()
+        return res
+
+    def _ComputeCoarseGrained(self, silent=True, return_maps=False, save_tRange=None, save_autocorr=True, trim_endNaNs=False):
+        """Computes coarse-grained correlation maps from the images (see Compute()), through a temporary folder"""
+        cg = self.coarseGrain
+        if save_tRange is not None:
+            raise ValueError('CorrMaps.Compute(): save_tRange cannot be used with coarse-grained maps (their t_range is ' + str(cg['t_range']) + ')')
+        sf.CheckCreateFolder(self.outFolder)
+        with sf.LogAnalysisStep(self.outFolder, 'CorrMaps.Compute', {'coarse_grained': True, 'source_lags': cg['source_lags'],
+                                                                     'source_img_range': cg['source_img_range']}):
+            self.CloseMaps()
+            with tempfile.TemporaryDirectory(dir=self.outFolder, prefix='src_tmp_') as tmp_dir:
+                source = CorrMaps(self.MIinput, tmp_dir, list(cg['source_lags']), self.Kernel, list(cg['source_img_range']), self.cropROI)
+                source._Compute(silent=silent, save_autocorr=save_autocorr, trim_endNaNs=trim_endNaNs)
+                bin_tau = int(cg['bin_tau'])
+                source._CoarseGrain(self.outFolder, bin_x=int(cg['bin_x']), bin_y=int(cg['bin_y']), bin_t=int(cg['bin_t']),
+                                    bin_tau=bin_tau, t_range=list(cg['t_range']), crop_roi=list(cg['crop_roi']),
+                                    source_folder=cg['source_folder'])
+                source.CloseMaps()
+        if return_maps:
+            return [np.asarray(m, dtype=np.float32) for m in self.ReadAllCorrMaps()]
+        return None
+
     def GetCorrMaps(self, openMIfiles=True):
         """Searches for MIfile correlation maps
         
@@ -387,207 +485,3 @@ class CorrMaps():
         if not skipGet:
             self.GetCorrMaps()
         return self.cmapStack.GetValues(pxLocs, tList, idx_list=lagList, do_squeeze=do_squeeze, readConsecutive=readConsecutive, lagFlip=lagFlip, zStep=self.imgRange[2])
-
-
-class CoarseGrainedCorrMaps(CorrMaps):
-    """Correlation maps coarse-grained with MIstack.CoarseGrain()
-
-    They are read like the maps of CorrMaps (GetCorrMaps(), GetCorrTimetrace(), GetCorrValues(), ReadAllCorrMaps())
-    and can be used as input of RateMaps, but they cannot be computed (Compute()).
-    Lag indexes are still time delays in images. Frames are imgRange[2] images apart: the image step of the
-    source correlation maps (img_step) x bin_t x the step of the zRange of the coarse-graining. RateMaps uses it
-    to convert time delays into seconds, and writes its output in outFolder.
-    MIinput is None (there are no input images); the image metadata of the source maps, if known, are in imgsMetadata
-    """
-
-    def __init__(self, cg_path, outFolder=None, corrmaps_config=None, img_step=None,
-                 metadata_fname=None, mi_prefix='cg_', mi_ext='.dat'):
-        """Initialize CoarseGrainedCorrMaps
-
-        Parameters
-        ----------
-        cg_path :    output of MIstack.CoarseGrain(): with merge=True, the merged binary file,
-                     with merge=False, the folder with one MIfile per lag time.
-                     Merged files written by MIstack.Export(merge=True) can also be read (as not binned)
-        outFolder :  output folder (for RateMaps). If None, the folder of the coarse-grained maps.
-                     It cannot hold the configuration (CorrMapsConfig.ini) of other correlation maps,
-                     whose rate maps would be overwritten (ValueError)
-        corrmaps_config : CorrMapsConfig.ini of the correlation maps that were coarse-grained.
-                     It gives their image step (imgRange[2] of CorrMaps), kernel and image metadata.
-                     If None, CorrMapsConfig.ini in the source_folder recorded by MIstack.CoarseGrain(), if any
-                     (files coarse-grained before source_folder was recorded have none)
-        img_step :   image step of the correlation maps that were coarse-grained (imgRange[2] of CorrMaps),
-                     if corrmaps_config is not available. If None, read from corrmaps_config;
-                     if there is none, 1, with a warning: rates are wrong if the maps were computed every few images
-        metadata_fname : metadata of the coarse-grained maps. If None, the name used by MIstack.CoarseGrain():
-                     <cg_path without extension>_metadata.ini for a merged file, <mi_prefix>metadata.ini in the folder
-        mi_prefix, mi_ext : prefix and extension of the MIfiles in the folder (merge=False),
-                     defaults of MIstack.CoarseGrain()
-        """
-        # First: __del__() calls CloseMaps(), also if __init__ raises an exception
-        self.cmapStack = None
-        self.cgPath = os.path.abspath(cg_path)
-        if os.path.isfile(self.cgPath):
-            self.merged = True
-            def_metadata = os.path.splitext(self.cgPath)[0] + '_metadata.ini'
-            def_out_folder = os.path.dirname(self.cgPath)
-        elif os.path.isdir(self.cgPath):
-            self.merged = False
-            def_metadata = os.path.join(self.cgPath, mi_prefix + 'metadata.ini')
-            def_out_folder = self.cgPath
-        else:
-            raise IOError('Coarse-grained correlation maps ' + str(cg_path) + ' not found')
-        self.cgMetadataFile = os.path.abspath(def_metadata if metadata_fname is None else metadata_fname)
-        if not os.path.isfile(self.cgMetadataFile):
-            raise IOError('Metadata file ' + str(self.cgMetadataFile) + ' of the coarse-grained correlation maps not found')
-        self.miPrefix, self.miExt = mi_prefix, mi_ext
-        cg_config = cf.Config(self.cgMetadataFile)
-
-        # Shape of the maps of one lag time, and lag indexes
-        if self.merged:
-            stack_shape = cg_config.Get('MIfile', 'stack_shape', None, int)
-            all_lags = cg_config.Get('MIfile', 'idx_list', None, int)
-            if (stack_shape is None or all_lags is None):
-                raise ValueError('{0} is not a merged file: the [MIfile] section of {1} has no stack_shape '
-                                 'or idx_list'.format(cg_path, self.cgMetadataFile))
-            map_shape = stack_shape[1:]
-        else:
-            map_shape = cg_config.Get('MIfile', 'shape', None, int)
-            all_lags = [sf.LastIntInStr(fname) for fname in sf.FindFileNames(self.cgPath, Prefix=mi_prefix, Ext=mi_ext)]
-            all_lags = [lag for lag in all_lags if lag is not None]
-            if len(all_lags) == 0:
-                raise IOError('No coarse-grained correlation maps ({0}*{1}) found in {2}'.format(mi_prefix, mi_ext, self.cgPath))
-        self.lagList = [lag for lag in sorted(all_lags) if lag != 0]
-        self.numLags = len(self.lagList)
-        self.outMetaData = {'hdr_len' : 0,
-                            'shape' : list(map_shape),
-                            'px_format' : cg_config.Get('MIfile', 'px_format', 'f', str),
-                            'fps' : cg_config.Get('MIfile', 'fps', 1.0, float),
-                            'px_size' : cg_config.Get('MIfile', 'px_size', 1.0, float)}
-
-        # Coarse-graining parameters (None if not available, e.g. for files merged by MIstack.Export())
-        self.cgParams = {}
-        for key, cast in [('bin_x', int), ('bin_y', int), ('bin_t', int), ('bin_tau', int), ('zRange', int), ('ROI', int),
-                          ('idx_used', int), ('idx_out', int), ('frame_centers', float), ('source_folder', str)]:
-            self.cgParams[key] = cg_config.Get('CoarseGrain', key, None, cast)
-        bin_tau, idx_used = self.cgParams['bin_tau'], self.cgParams['idx_used']
-        if (bin_tau is not None and bin_tau > 1 and idx_used is not None and 0 in idx_used):
-            # idx_used is sorted: lag 0 is in the first group
-            logger.warning('{0}: lag 0 (d0, which is the contrast, not a correlation) was averaged with lags {1} (bin_tau={2}), '
-                           'so lag index {3} is not reliable. Exclude lag 0 when coarse-graining correlation maps with bin_tau>1: '
-                           'MIstack.CoarseGrain(..., excludeIdxs=[0])'.format(cg_path, idx_used[1:bin_tau], bin_tau,
-                                                                             (self.cgParams['idx_out'] or ['?'])[0]))
-
-        # Source correlation maps (the ones that were coarse-grained)
-        if (corrmaps_config is None and self.cgParams['source_folder'] is not None):
-            src_config_fname = os.path.join(self.cgParams['source_folder'], 'CorrMapsConfig.ini')
-            if os.path.isfile(src_config_fname):
-                corrmaps_config = src_config_fname
-                logger.debug('Configuration of the source correlation maps read from ' + str(src_config_fname))
-        self.MIinput = None
-        self.imgsMetadata = None
-        self.Kernel = None
-        self.cropROI = None
-        src_start, src_step = 0, None
-        if (corrmaps_config is not None):
-            src_config = cf.Config(corrmaps_config)
-            src_range = src_config.Get('corrmap_parameters', 'img_range', None, int)
-            if src_range is not None:
-                src_start, src_step = src_range[0], src_range[2]
-            self.cropROI = src_config.Get('corrmap_parameters', 'crop_roi', None, int)
-            if src_config.HasSection('kernel'):
-                self.Kernel = DSHker.Kernel(src_config.ToDict(section='kernel'))
-            if src_config.HasSection('imgs_metadata'):
-                self.imgsMetadata = src_config.ToDict(section='imgs_metadata')
-        if (img_step is not None):
-            src_step = int(img_step)
-        elif (src_step is None):
-            logger.warning('{0}: image step of the correlation maps that were coarse-grained unknown, 1 assumed '
-                           '(maps computed on every image). Otherwise time delays and rates are wrong: '
-                           'pass corrmaps_config (their CorrMapsConfig.ini) or img_step'.format(cg_path))
-            src_step = 1
-        self.imgStep = src_step
-
-        # Images analyzed, as imgRange of CorrMaps: [first image, last image + step, images between frames]
-        bin_t = 1 if self.cgParams['bin_t'] is None else self.cgParams['bin_t']
-        z_range = [0, 0, 1] if self.cgParams['zRange'] is None else self.cgParams['zRange']
-        frame_step = self.imgStep * bin_t * z_range[2]
-        img_start = src_start + self.imgStep * z_range[0]
-        self.imgNumber = int(map_shape[0])
-        self.imgRange = [img_start, img_start + self.imgNumber * frame_step, frame_step]
-
-        self.outFolder = def_out_folder if outFolder is None else outFolder
-        self._check_out_folder()
-        sf.CheckCreateFolder(self.outFolder)
-
-    def __repr__(self):
-        return '<CoarseGrainedCorrMaps class>'
-
-    def __str__(self):
-        str_res  = CorrMaps.__str__(self)
-        str_res += '\n| coarse-grained  : ' + str(self.cgPath)
-        str_res += '\n| bin x,y,t,tau   : ' + str([self.cgParams[key] for key in ['bin_x', 'bin_y', 'bin_t', 'bin_tau']])
-        str_res += '\n|-----------------+---------------'
-        return str_res
-
-    def _check_out_folder(self):
-        """Raises ValueError if outFolder has the configuration (CorrMapsConfig.ini) of other correlation maps:
-        rate maps computed from these maps would overwrite theirs, and RateMaps.ComputeMultiproc() would read them"""
-        config_fname = os.path.join(self.outFolder, 'CorrMapsConfig.ini')
-        if os.path.isfile(config_fname):
-            other_path = cf.Config(config_fname).Get(COARSEGRAIN_SECTION, 'cg_path', None, str)
-            if (other_path is None or not _same_path(sf.GetAbsolutePath(other_path, root_path=self.outFolder), self.cgPath)):
-                raise ValueError('{0} has the configuration (CorrMapsConfig.ini) of other correlation maps: '
-                                 'rate maps computed from {1} would overwrite theirs. '
-                                 'Choose another outFolder'.format(self.outFolder, self.cgPath))
-
-    def GetConfiguration(self, cmapcalc_params=None):
-        """Configuration of the coarse-grained correlation maps, written by ExportConfiguration():
-        LoadFromConfig() loads them back. Paths are relative to outFolder if they are inside it
-
-        Returns
-        -------
-        dict of sections {section_name : dict of options}
-        """
-        res = {'corrmap_metadata' : dict(self.outMetaData),
-               'corrmap_parameters' : {'out_folder' : os.path.abspath(self.outFolder),
-                                       'lags' : self.lagList,
-                                       'img_range' : self.imgRange,
-                                       'crop_roi' : self.cropROI},
-               COARSEGRAIN_SECTION : {'cg_path' : _path_for_config(self.cgPath, self.outFolder),
-                                      'metadata_file' : _path_for_config(self.cgMetadataFile, self.outFolder),
-                                      'mi_prefix' : self.miPrefix,
-                                      'mi_ext' : self.miExt,
-                                      'img_step' : self.imgStep}}
-        if (self.Kernel is not None):
-            res['kernel'] = self.Kernel.ToDict()
-        if (self.imgsMetadata is not None):
-            res['imgs_metadata'] = self.imgsMetadata
-        if (cmapcalc_params is not None):
-            res['cmapcalc_parameters'] = cmapcalc_params
-        return res
-
-    def Compute(self, *args, **kwargs):
-        raise NotImplementedError('Coarse-grained correlation maps cannot be computed: compute correlation maps '
-                                  'with CorrMaps.Compute(), then coarse-grain them with MIstack.CoarseGrain()')
-
-    def GetCorrMaps(self, openMIfiles=True):
-        """Loads the coarse-grained correlation maps (once) as a MIstack, with one MIfile per lag index
-        (lag 0, d0, is there if it was coarse-grained too)
-
-        Parameters
-        ----------
-        openMIfiles: if true, it opens all MIfiles for reading.
-
-        Returns
-        -------
-        MIstack of the coarse-grained maps
-        """
-        if (self.cmapStack is None):
-            if self.merged:
-                self.cmapStack = MIs.MIstack(self.cgPath, MetaData=self.cgMetadataFile, MetaDataSection='MIfile',
-                                             Load=True, OpenFiles=openMIfiles, StackType='tau')
-            else:
-                self.cmapStack = MIs.LoadFolder(self.cgPath, config_fname=self.cgMetadataFile, config_section='MIfile',
-                                                mi_prefix=self.miPrefix, mi_ext=self.miExt, mi_sort='ASC', open_mifiles=openMIfiles)
-        return self.cmapStack
