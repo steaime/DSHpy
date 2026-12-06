@@ -136,3 +136,6 @@ test/
 # Tutorials: results written by the notebooks, and full-size data that are not distributed
 tutorials/output/
 tutorials/data/originals/
+Chiara_corrmaps.ipynb
+Emanuele_corrmaps.ipynb
+/Analysis_Masoodah
