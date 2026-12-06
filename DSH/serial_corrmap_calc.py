@@ -1,7 +1,7 @@
 import sys
 import os
 import logging
-from DSH import Config, MIfile, CorrMaps, RateMaps, NonAffMaps, SharedFunctions, Kernel
+from DSH import Config, MIfile, CorrMaps, RateMaps, RatioMaps, SharedFunctions, Kernel
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def main():
     """Command-line entry point (installed as `dsh-corrmaps`).
 
     Usage: dsh-corrmaps [config1.ini config2.ini ...] [-silent] [-skip_cmap] [-skip_vmap]
-                        [-skip_displ] [-skip_grad] [-skip_naff] [--log_suffix SUFFIX]
+                        [-skip_displ] [-skip_grad] [-skip_ratio] [--log_suffix SUFFIX]
     Without configuration files, the default DSH/config/serial_corrmap_config.ini is used.
     The log of each analysis is written to DSH[SUFFIX].log in its output folder.
     When done, the root logger is restored as it was before the call.
@@ -170,40 +170,40 @@ def _run():
         
         
         
-        if ('-skip_naff' not in cmd_list):
-            
-            # Read options for nonaffine displacement calculation
-            naffmap_kw = NonAffMaps._get_kw_from_config(conf, section='naffmap_parameters')
-            
-            # Loop through all 'nonaff_N' sections of the configuration file
+        if ('-skip_ratio' not in cmd_list):
+
+            # Read options of RatioMaps (ratio of two sets of correlation maps)
+            ratiomap_kw = RatioMaps._get_kw_from_config(conf, section='ratiomap_parameters')
+
+            # Loop through all 'ratio_N' sections of the configuration file
             for cur_sec in conf.GetSections():
-                if (cur_sec[:len('nonaff_')]=='nonaff_'):
-                    
+                if (cur_sec[:len('ratio_')]=='ratio_'):
+
                     cur_outFolder = os.path.join(froot, conf.Get(cur_sec, 'out_folder'))
-                    fw_corr_folder = os.path.join(froot, conf.Get(cur_sec, 'cmaps_fw_folder'))
-                    bk_corr_folder = os.path.join(froot, conf.Get(cur_sec, 'cmaps_bk_folder'))
-                    
+                    corr_folder_1 = os.path.join(froot, conf.Get(cur_sec, 'cmaps_1_folder'))
+                    corr_folder_2 = os.path.join(froot, conf.Get(cur_sec, 'cmaps_2_folder'))
+
                     if ('-silent' not in cmd_list):
                         print(' - ' + str(cur_sec) + ': working in folder ' + str(cur_outFolder) + '...')
-            
-                    _set_log_file(cur_outFolder, g_params['log_suffix'])
-                    logger.info('Correlation maps from folders ' + str(fw_corr_folder) + ' and ' + str(bk_corr_folder) +\
-                                 ' processed to compute NonAffMaps to be saved in folder ' + str(cur_outFolder))
-                    
-                    # Initialize NonAffMaps object
-                    naff_maps = NonAffMaps.NonAffMaps(CorrMaps.LoadFromConfig(os.path.join(fw_corr_folder, 'CorrMapsConfig.ini')),\
-                                                      CorrMaps.LoadFromConfig(os.path.join(bk_corr_folder, 'CorrMapsConfig.ini')),\
-                                                      cur_outFolder, **SharedFunctions.filter_kwdict_funcparams(naffmap_kw, NonAffMaps.NonAffMaps.__init__))
-                    
-                    logger.info('NonAffMaps object initialized. Now computing maps')
 
-                    naff_maps.Compute()
-                    
+                    _set_log_file(cur_outFolder, g_params['log_suffix'])
+                    logger.info('Correlation maps from folders ' + str(corr_folder_1) + ' and ' + str(corr_folder_2) +\
+                                 ' processed to compute RatioMaps to be saved in folder ' + str(cur_outFolder))
+
+                    # Initialize RatioMaps object
+                    ratio_maps = RatioMaps.RatioMaps(CorrMaps.LoadFromConfig(os.path.join(corr_folder_1, RatioMaps.CORRMAPS_CONFIG_FNAME), outFolder=corr_folder_1),\
+                                                     CorrMaps.LoadFromConfig(os.path.join(corr_folder_2, RatioMaps.CORRMAPS_CONFIG_FNAME), outFolder=corr_folder_2),\
+                                                     cur_outFolder, **SharedFunctions.filter_kwdict_funcparams(ratiomap_kw, RatioMaps.RatioMaps.__init__))
+
+                    logger.info('RatioMaps object initialized. Now computing maps')
+
+                    ratio_maps.Compute()
+
                     if ('-silent' not in cmd_list):
                         print('   ...all done!')
-                    
-                    logger.info('All NonAffMaps saved to folder ' + str(cur_outFolder))
-                    naff_maps = None
+
+                    logger.info('All RatioMaps saved to folder ' + str(cur_outFolder))
+                    ratio_maps = None
 
 
 if __name__ == '__main__':

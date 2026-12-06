@@ -135,20 +135,3 @@ def test_radial_average_nans_stddev_and_bins():
     prof = PPF.radialAverage(img_nan, 4, center)
     assert np.isnan(prof).sum() == 0
     np.testing.assert_allclose(prof, [0, 10, 10, 0])
-
-
-# ---------------------------------------------------------------- NonAffMaps smoothing kernel
-
-def test_nonaff_gauss_kernel_axes():
-    """Regression: the Gauss kernel was built with np.meshgrid(x, y, z) ('xy' indexing), i.e. with axes (y, x, t),
-    while the data (and the Flat kernel) are (t, y, x): the smoothing in time was applied along x."""
-    from DSH import NonAffMaps as NAM
-    specs = {'type': 'Gauss', 'sigma_xy': 1.0, 'sigma_z': 4.0, 'size_xy': 4, 'size_z': 16}
-    ker = NAM.NonAffMaps.LoadKernel(None, specs)
-    flat = NAM.NonAffMaps.LoadKernel(None, dict(specs, type='Flat'))
-    assert ker.shape == flat.shape == (33, 9, 9)
-    assert ker.sum() == pytest.approx(1.0)
-    # widths (standard deviations) along (t, y, x): sigma/sqrt(2) (sigma is the 1/e half-width)
-    coords = np.indices(ker.shape) - np.array(ker.shape)[:, None, None, None] // 2
-    std = np.sqrt([np.sum(ker * c ** 2) for c in coords])
-    np.testing.assert_allclose(std, np.array([4.0, 1.0, 1.0]) / np.sqrt(2), rtol=5e-3)  # sampled on pixels
