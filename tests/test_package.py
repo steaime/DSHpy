@@ -12,7 +12,7 @@ from DSH import DLSfuncs
 from DSH import PostProcFunctions as PPF
 from DSH import SharedFunctions as sf
 
-OPTIONAL_PACKAGES = ['emcee', 'pandas', 'astropy', 'skimage', 'cvxpy']
+OPTIONAL_PACKAGES = ['astropy', 'skimage', 'cvxpy']
 
 # Run in a fresh interpreter, where DSH is not imported yet. Setting sys.modules[name] = None
 # makes `import name` fail, as if the package was not installed.

@@ -30,7 +30,7 @@ def ImportOptional(module, package, extra, feature):
     package : str, name of the package to install with pip (e.g. 'scikit-image')
     extra :   str, the optional dependency group of DSH that installs it (e.g. 'postproc'),
               see [project.optional-dependencies] in pyproject.toml
-    feature : str, what needs the package (e.g. 'RateMaps.RefineMC()'), for the error message
+    feature : str, what needs the package (e.g. 'DLSfuncs.pseudo_contin()'), for the error message
 
     Returns
     -------
