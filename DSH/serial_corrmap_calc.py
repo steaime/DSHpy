@@ -50,7 +50,7 @@ def main():
     """Command-line entry point (installed as `dsh-corrmaps`).
 
     Usage: dsh-corrmaps [config1.ini config2.ini ...] [-silent] [-skip_cmap] [-skip_vmap]
-                        [-skip_vmap_assemble] [-skip_displ] [-skip_grad] [-skip_naff] [--log_suffix SUFFIX]
+                        [-skip_displ] [-skip_grad] [-skip_naff] [--log_suffix SUFFIX]
     Without configuration files, the default DSH/config/serial_corrmap_config.ini is used.
     The log of each analysis is written to DSH[SUFFIX].log in its output folder.
     When done, the root logger is restored as it was before the call.
@@ -101,12 +101,12 @@ def _run():
         # Read global section
         conf = Config.Config(cur_inp)
         num_proc = conf.Get('global', 'n_proc', 1, int)
-        px_per_chunk = conf.Get('global', 'px_per_proc', 1, int)
+        px_per_chunk = conf.Get('global', 'px_per_proc', None, int)
         kernel_specs = conf.Get('global', 'kernel_specs')
         lag_list = conf.Get('global', 'lag_list', [], int)
         froot = conf.Get('global', 'root', '')
         
-        if ('-skip_cmap' not in cmd_list) or ('-skip_vmap' not in cmd_list) or ('-skip_vmap_assemble' not in cmd_list) or ('-skip_displ' not in cmd_list) or ('-skip_grad' not in cmd_list):
+        if ('-skip_cmap' not in cmd_list) or ('-skip_vmap' not in cmd_list) or ('-skip_displ' not in cmd_list) or ('-skip_grad' not in cmd_list):
             
             # Loop through all 'input_N' sections of the configuration file
             for cur_sec in conf.GetSections():
@@ -134,32 +134,24 @@ def _run():
                             print('    - Computing correlation maps (multiprocess mode to be implemented)')
                         corr_maps.Compute(silent=True, return_maps=False)
                         
-                    if (('-skip_vmap' not in cmd_list) or (num_proc > 1 and '-skip_vmap_assemble' not in cmd_list) or ('-skip_displ' not in cmd_list) or ('-skip_grad' not in cmd_list)):
-                        
-                        # Read options for rate calculation ([velmap_parameters], written for VelMaps, is also read)
+                    if (('-skip_vmap' not in cmd_list) or ('-skip_displ' not in cmd_list) or ('-skip_grad' not in cmd_list)):
+
+                        # Options of the rate maps: section [ratemap_parameters]. Rate maps are saved with the correlation maps
                         rmap_kw = RateMaps._get_kw_from_config(conf, section='ratemap_parameters')
-                        
-                        # Initialize RateMaps object
-                        rate_maps = RateMaps.RateMaps(corr_maps, **SharedFunctions.filter_kwdict_funcparams(rmap_kw, RateMaps.RateMaps.__init__))
-                        
-                    # Calculate velocity maps
+                        rmap_kw['out_folder'] = out_folder
+                        rate_maps = RateMaps.RateMaps(corr_maps, **rmap_kw)
+
+                    # Calculate rate maps
                     if ('-skip_vmap' not in cmd_list):
-                        
+
                         if (num_proc == 1):
                             if ('-silent' not in cmd_list):
                                 print('    - Computing rate maps (single process)')
-                            rate_maps.Compute(**SharedFunctions.filter_kwdict_funcparams(rmap_kw, RateMaps.RateMaps.Compute))
+                            rate_maps.Compute()
                         else:
                             if ('-silent' not in cmd_list):
                                 print('    - Computing rate maps (splitting computation in {0} processes)'.format(num_proc))
-                            rate_maps.ComputeMultiproc(num_proc, px_per_chunk, assemble_after=False,\
-                                                      **SharedFunctions.filter_kwdict_funcparams(rmap_kw, RateMaps.RateMaps.ComputeMultiproc))
-                                                
-                    if (num_proc > 1 and '-skip_vmap_assemble' not in cmd_list):
-                        
-                        if ('-silent' not in cmd_list):
-                            print('    - Assembling rate maps from multiprocess outputs')
-                        rate_maps.AssembleMultiproc(os.path.join(out_folder, '_rateMap.dat'))
+                            rate_maps.ComputeMultiproc(num_proc, px_per_chunk)
                         
                     if ('-skip_displ' not in cmd_list):
                         rate_maps.CalcDisplacements()

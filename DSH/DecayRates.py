@@ -1399,7 +1399,7 @@ def rate_timetrace(corr, lags, dt=1.0, lag_flip=None, times=None, corr_model='pa
              'pixel' : one value per pixel, shared by all times
              'global' : one value for all pixels and times (the same as 'pixel' for a single correlation timetrace)
              'pixel' and 'global' parameters are estimated first, by nonlinear fits of correlations (one joint fit of all
-             times of every pixel, alternated with fits of the global parameters on all pixels). Then, rates are
+             times of every pixel or, with 'global' parameters, of all pixels and times). Then, rates are
              fitted at every time with those values fixed (in the inversion of correlations if fit_corr=False)
     signed_lags : if True, lagtimes will have a positive or negative sign according to whether
                 the current time is the first one or the second one correlated
@@ -1410,7 +1410,8 @@ def rate_timetrace(corr, lags, dt=1.0, lag_flip=None, times=None, corr_model='pa
                 if signed_lags==False, the artificial correlation value at lag==0 will not be processed
                 (it is highly recommended to set signed_lags to False)
     symm_only : only considers time delays for which both positive and negative data are available.
-                If symm_only==True, the rate at t is evaluated using data actually centered on t
+                If symm_only==True, the rate at t is evaluated using data actually centered on t.
+                Ignored without negative delays (lag_flip all False)
     consec_only : if True only select correlation chunk with consecutive True value of the mask around tau=0
                 Note: it is highly recommended to use consec_only==True
     max_holes : integer, only used if consec_only==True.
@@ -1456,7 +1457,8 @@ def rate_timetrace(corr, lags, dt=1.0, lag_flip=None, times=None, corr_model='pa
     model = CorrModel(corr_model)
     specs = validate_params(model, params)
     method, fit_yrange = _validate_process_options(method, fit_corr, fit_yrange, specs)
-    corr = np.asarray(corr, dtype=float)
+    # No conversion here: _arrange_timetraces() makes a float copy (e.g. of float32 maps)
+    corr = np.asarray(corr)
     if corr.ndim not in [2, 3]:
         raise ValueError('corr must be a 2D array [lag, time] or a 3D array [pixel, lag, time] (shape {0} given)'.format(corr.shape))
     single = corr.ndim == 2
@@ -1464,6 +1466,9 @@ def rate_timetrace(corr, lags, dt=1.0, lag_flip=None, times=None, corr_model='pa
         corr = corr[np.newaxis]
     corr, delays, lags, lag_flip, zero_lidx = _arrange_timetraces(corr, lags, dt, lag_flip, times)
     n_px, n_lag, n_t = corr.shape
+    if not np.any(lag_flip):
+        # One-sided data: no pairs of delays of both signs
+        symm_only = False
     lagsign = np.where(lag_flip, -1.0, 1.0)
     x = delays * lagsign[:, np.newaxis] if signed_lags else delays
     values = {name: spec['value'] for name, spec in specs.items()}

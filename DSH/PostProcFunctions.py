@@ -6,9 +6,6 @@ from scipy import ndimage as nd
 
 from DSH import SharedFunctions as sf
 from DSH import ROIproc as rp
-# Moved to DSH.CorrDecay: imported here so that code calling them from PostProcFunctions keeps working
-from DSH.CorrDecay import (stretched_exp, coarse_grain_to_raw, fit_stretched_exponential,  # noqa: F401
-                           make_diagnostic_plots, correlation_decay_analysis)
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +71,25 @@ def hsl_to_rgb(im_hsl):
         im_rgb[:,:,i] = (im_rgb[:,:,i] - 0.5) * c + im_hsl[:,:,2]
     return im_rgb
 
+
+def NearestReplace(data, invalid=None):
+    """Replaces invalid cells of an array by the value of the nearest valid cell
+
+    Parameters
+    ----------
+    data : numpy array of any dimension
+    invalid : boolean array of the same shape as data: values are replaced where invalid is True.
+              If None (default), invalid = np.isnan(data)
+
+    Returns
+    -------
+    filled array
+    """
+    data = np.asarray(data)
+    if invalid is None:
+        invalid = np.isnan(data)
+    ind = nd.distance_transform_edt(invalid, return_distances=False, return_indices=True)
+    return data[tuple(ind)]
 
 def TrimOutliers(data, bounds, x_arr=None, badval=np.nan):
     """ Trims outliers in a 2D array by setting them to badval

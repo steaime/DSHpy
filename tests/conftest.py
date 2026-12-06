@@ -75,3 +75,31 @@ def speckle_stack(rng):
 def repo_test_data():
     """Folder with the small binary samples used by the tests (tests/data)."""
     return os.path.join(REPO_ROOT, 'tests', 'data')
+
+
+@pytest.fixture
+def model_corrmaps(tmp_path, write_mifile, speckle_stack):
+    """Factory fixture: CorrMaps object whose correlation maps are replaced by given values.
+
+    Usage: cm = model_corrmaps(corr_func, shape, lags=(1, 2, 4), fps=10.0, n_img=12, img_step=1, name='cmaps')
+    Correlation maps are computed from speckle images (n_img images of the given shape, Gauss kernel with padding),
+    with one frame every img_step images. Then the map of every lag (in images) is replaced by corr_func(lag):
+    an array that broadcasts to [frame, row, column] (e.g. a model of the displacement rate * lag / fps).
+    The map of lag 0 (d0) is the one computed from the images.
+    """
+    from DSH import CorrMaps as CM
+    from DSH import Kernel as K
+
+    def _make(corr_func, shape, lags=(1, 2, 4), fps=10.0, n_img=12, img_step=1, name='cmaps'):
+        mi = write_mifile(speckle_stack(n_img=n_img, shape=shape).astype(np.float32), fps=fps, name=name + '_images')
+        kernel = K.Kernel()
+        kernel.Initialize((7, 7), 'Gauss', {'sigma': (2.0, 2.0)}, padding=True)
+        out = str(tmp_path / name)
+        cm = CM.CorrMaps(mi, out, lagList=list(lags), convKernel=kernel, imgRange=[0, n_img, img_step])
+        cm.Compute()
+        n_maps = len(range(0, n_img, img_step))
+        for lag in lags:
+            np.broadcast_to(corr_func(lag), (n_maps,) + tuple(shape)).astype(np.float32).tofile(
+                os.path.join(out, 'CorrMap_d{0:04d}.dat'.format(lag)))
+        return cm
+    return _make

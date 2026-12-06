@@ -1,5 +1,5 @@
-"""Tests for DSH.Kernel and DSH.CorrMaps (spatially resolved correlation maps),
-and for RateMaps.Compute() on correlation maps."""
+"""Tests for DSH.Kernel and DSH.CorrMaps (spatially resolved correlation maps).
+RateMaps on correlation maps: test_ratemaps.py."""
 import os
 
 import numpy as np
@@ -9,6 +9,7 @@ from DSH import Kernel as K
 from DSH import CorrMaps as CM
 from DSH import MIfile as MI
 from DSH import RateMaps as RM
+from DSH import DecayRates as DR
 
 
 def gauss_kernel(shape=(7, 7), sigma=(2.0, 2.0), padding=False):
@@ -193,62 +194,7 @@ def test_corrmaps_reload_from_disk(cmap_result):
     cm2.CloseMaps()
 
 
-# ---------------------------------------------------------------- RateMaps
-
-def test_ratemaps_recover_known_velocity(tmp_path, write_mifile, speckle_stack):
-    """Regression: RateMaps.Compute() (VelMaps.Compute() at the time) with the default method ('lstsq') failed with NumPy 2.5
-    (ValueError: setting an array element with a sequence).
-    The correlation maps are replaced by the model for a parabolic velocity profile, with a
-    velocity that varies across the image: the velocity maps must give it back."""
-    fps, q, lags, n_img, shape = 10.0, 4.25, [1, 2, 4], 12, (20, 24)
-    rows, cols = np.indices(shape)
-    v = 0.1 + 0.005 * rows + 0.002 * cols
-    mi = write_mifile(speckle_stack(n_img=n_img, shape=shape).astype(np.float32), fps=fps)
-    out = str(tmp_path / 'cmaps')
-    cm = CM.CorrMaps(mi, out, lagList=lags, convKernel=gauss_kernel(padding=True))
-    cm.Compute()
-    for lag in lags:
-        model = RM.g2m1_parab(v * lag / fps, q)
-        np.broadcast_to(model, (n_img,) + shape).astype(np.float32).tofile(
-            os.path.join(out, 'CorrMap_d{0:04d}.dat'.format(lag)))
-    vel_maps = RM.RateMaps(cm, z_profile='Parabolic', q_value=q)
-    vmaps = vel_maps.Compute()
-    assert vmaps.shape == (n_img, shape[0] * shape[1])  # [time, pixel], pixels in row-major order
-    np.testing.assert_allclose(vmaps.reshape((n_img,) + shape), np.broadcast_to(v, (n_img,) + shape), rtol=0.01)
-    # one pixel at a time (this also failed with NumPy 2.5)
-    np.testing.assert_allclose(vel_maps.ProcessSinglePixel([5, 7]), v[5, 7], rtol=0.01)
-
-
-def test_ratemaps_displacements_and_gradients(tmp_path, write_mifile, speckle_stack):
-    """Regression: after RateMaps.Compute() (VelMaps.Compute() at the time) (single process, as dsh-corrmaps with n_proc = 1),
-    CalcDisplacements() and CalcGradients() failed (OSError: _vMap_metadata.ini, now _rateMap_metadata.ini, not found):
-    only AssembleMultiproc() wrote the metadata of the velocity maps as [time, row, column].
-    Model correlation maps as in test_ratemaps_recover_known_velocity."""
-    fps, q, lags, n_img, shape = 10.0, 4.25, [1, 2, 4], 12, (20, 24)
-    rows, cols = np.indices(shape)
-    v = 0.1 + 0.005 * rows + 0.002 * cols
-    mi = write_mifile(speckle_stack(n_img=n_img, shape=shape).astype(np.float32), fps=fps)
-    out = str(tmp_path / 'cmaps')
-    cm = CM.CorrMaps(mi, out, lagList=lags, convKernel=gauss_kernel(padding=True))
-    cm.Compute()
-    for lag in lags:
-        model = RM.g2m1_parab(v * lag / fps, q)
-        np.broadcast_to(model, (n_img,) + shape).astype(np.float32).tofile(
-            os.path.join(out, 'CorrMap_d{0:04d}.dat'.format(lag)))
-    vel_maps = RM.RateMaps(cm, z_profile='Parabolic', q_value=q)
-    vel_maps.Compute()
-    displ = vel_maps.CalcDisplacements()  # sum of v * dt since the first image
-    np.testing.assert_allclose(displ, np.arange(1, n_img + 1)[:, None, None] * v / fps, rtol=0.01)
-    vel_maps.CalcGradients()
-    vmap_meta = os.path.join(out, '_rateMap_metadata.ini')  # gradients have the shape of the velocity maps
-    for axis, slope in [(1, 0.005), (2, 0.002)]:  # d/d(row), d/d(column)
-        grad = MI.MIfile(os.path.join(out, '_rateMap_grad{0}.dat'.format(axis)), vmap_meta).Read()
-        assert grad.shape == (n_img,) + shape
-        assert np.mean(grad) == pytest.approx(slope, rel=0.01)
-        # single pixels: velocities are recovered within ~0.5%, i.e. 1e-3 on the differences
-        np.testing.assert_allclose(grad, slope, atol=1e-3)
-    assert os.path.isfile(os.path.join(out, '_displMap_grad1.dat'))
-
+# ---------------------------------------------------------------- Model correlation maps
 
 def _model_corrmaps(tmp_path, write_mifile, speckle_stack, model, rate, fps=10.0, lags=(1, 2, 4),
                     n_img=12, img_step=1):
@@ -273,208 +219,7 @@ def _known_velocity(shape=(10, 12)):
 
 
 def _parab(q):
-    return lambda displ: RM.g2m1_parab(displ, q)
-
-
-def test_ratemaps_image_step(tmp_path, write_mifile, speckle_stack):
-    """Regression: with correlation maps computed every 2 images (imgRange step 2), rates were
-    4 times too small (time delays were multiplied by the step squared)."""
-    q, v = 4.25, _known_velocity()
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v, img_step=2)
-    rmaps = RM.RateMaps(cm, q_value=q).ProcessMultiPixel([[0, 0]], readConsecutive=v.size)
-    np.testing.assert_allclose(rmaps, np.broadcast_to(v.reshape(-1, 1), rmaps.shape), rtol=0.01)
-
-
-@pytest.mark.parametrize('method', ['lstsq', 'linfit', 'lstsq_wint'])
-def test_ratemaps_fit_corr_recovers_velocity(tmp_path, write_mifile, speckle_stack, method):
-    """fit_corr=True fits correlations with the model, without inverting them into displacements."""
-    q, v = 4.25, _known_velocity()
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v)
-    rate_maps = RM.RateMaps(cm, z_profile='Parabolic', q_value=q)
-    vel, interc, err, mask = rate_maps.ProcessMultiPixel([[0, 0]], readConsecutive=v.size, method=method,
-                                                         fit_corr=True, simpleOut=False)
-    np.testing.assert_allclose(vel, np.broadcast_to(v.reshape(-1, 1), vel.shape), rtol=1e-4)
-    if method != 'lstsq':
-        # model data: no displacement at zero delay
-        np.testing.assert_allclose(interc, 0, atol=1e-4)
-    # same result with Compute(): output [time, pixel], pixels in row-major order
-    rmaps = rate_maps.Compute(method=method, fit_corr=True)
-    np.testing.assert_allclose(rmaps, np.broadcast_to(v.reshape(1, -1), rmaps.shape), rtol=1e-4)
-
-
-@pytest.mark.parametrize('beta', [0.6, 1.0, 1.8])
-@pytest.mark.parametrize('fit_corr', [False, True])
-def test_ratemaps_strexp(tmp_path, write_mifile, speckle_stack, beta, fit_corr):
-    """Stretched/compressed exponential decays exp(-(rate*tau)^beta) give back the rate."""
-    rate = 0.5 + 10 * _known_velocity()
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack,
-                         lambda displ: RM.g2m1_strexp(displ, 1.0, beta=beta), rate)
-    rate_maps = RM.RateMaps(cm, z_profile='StrExp', beta=beta)
-    res = rate_maps.ProcessMultiPixel([[0, 0]], readConsecutive=rate.size, fit_corr=fit_corr)
-    np.testing.assert_allclose(res, np.broadcast_to(rate.reshape(-1, 1), res.shape), rtol=1e-5)
-
-
-@pytest.mark.parametrize('fit_corr, yrange', [(False, [0.0, 0.2]), (False, [0.1, None]),
-                                              (True, [0.5, 0.99]), (True, [None, 0.9])])
-def test_ratemaps_fit_yrange(tmp_path, write_mifile, speckle_stack, fit_corr, yrange):
-    """fit_yrange restricts the fit to displacements (fit_corr=False) or correlations (fit_corr=True)
-    in the given range: the points used in the fits are all in range."""
-    # velocities ~0.5-0.8: correlations decay to ~0.4 at the largest lag
-    q, v, fps, lags = 4.25, 5 * _known_velocity(), 10.0, (1, 2, 4, 8)
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v, fps=fps, lags=lags)
-    vel, _, _, mask = RM.RateMaps(cm, q_value=q).ProcessMultiPixel([[0, 0]], readConsecutive=v.size,
-                                                                   method='lstsq', fit_corr=fit_corr,
-                                                                   fit_yrange=yrange, simpleOut=False)
-    # mask: (pixel, lag, time). Lags: negative (descending), then 0 and positive (ascending)
-    lag_values = np.array([-lag for lag in lags[::-1]] + [0] + list(lags))
-    displ = np.abs(v.reshape(-1, 1, 1) * lag_values.reshape(1, -1, 1) / fps) * np.ones(mask.shape)
-    yvalues = RM.g2m1_parab(displ, q) if fit_corr else displ
-    lo = -np.inf if yrange[0] is None else yrange[0]
-    hi = np.inf if yrange[1] is None else yrange[1]
-    assert mask.any()
-    # LUT inversion: displacements are accurate to ~1e-3/q
-    tol = 1e-6 if fit_corr else 1e-3
-    assert np.all((yvalues[mask] >= lo - tol) & (yvalues[mask] <= hi + tol))
-    # model data: where enough data are left, the result does not depend on the range
-    # (up to the resolution of the lookup table used to invert correlations, for fit_corr=False)
-    ok = np.isfinite(vel)
-    assert ok.mean() > 0.5
-    np.testing.assert_allclose(vel[ok], np.broadcast_to(v.reshape(-1, 1), vel.shape)[ok],
-                               rtol=1e-4 if fit_corr else 0.02)
-
-
-def test_ratemaps_fit_yrange_empty(tmp_path, write_mifile, speckle_stack):
-    """No data in fit_yrange: rates are NaN"""
-    q, v = 4.25, _known_velocity(shape=(8, 10))
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v)
-    for fit_corr in [False, True]:
-        res = RM.RateMaps(cm, q_value=q).ProcessMultiPixel([[0, 0]], readConsecutive=v.size,
-                                                           fit_corr=fit_corr, fit_yrange=[2, 3])
-        assert np.all(np.isnan(res))
-
-
-def test_ratemaps_fast_pixels_give_nan(tmp_path, write_mifile, speckle_stack):
-    """Regression: pixels decorrelating within the first lag (no correlation above the cutoffs)
-    had a rate of 0 with method='lstsq' (the fit only had the zero-lag point). Now they give NaN."""
-    q, v = 4.25, np.full((8, 10), 100.0)
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v)
-    for method in ['lstsq', 'linfit', 'lstsq_wint', 'mean']:
-        for fit_corr in ([False, True] if method != 'mean' else [False]):
-            res = RM.RateMaps(cm, q_value=q).ProcessMultiPixel([[0, 0]], readConsecutive=v.size,
-                                                               method=method, fit_corr=fit_corr)
-            assert np.all(np.isnan(res)), (method, fit_corr)
-
-
-def test_ratemaps_invalid_options(tmp_path, write_mifile, speckle_stack):
-    """Invalid options raise ValueError. A RateMaps that fails to initialize does not close the
-    correlation maps it was given."""
-    q, v = 4.25, _known_velocity(shape=(8, 10))
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v)
-    rate_maps = RM.RateMaps(cm, q_value=q)
-    with pytest.raises(ValueError):
-        rate_maps.ProcessSinglePixel([0, 0], method='mean', fit_corr=True)
-    with pytest.raises(ValueError):
-        rate_maps.ProcessSinglePixel([0, 0], method='unknown')
-    with pytest.raises(ValueError):
-        rate_maps.ProcessSinglePixel([0, 0], fit_yrange=[0.1])
-    with pytest.raises(ValueError):
-        RM.RateMaps(cm, z_profile='Unknown')
-    with pytest.raises(ValueError):
-        RM.RateMaps(cm, z_profile='StrExp', beta=0)
-    np.testing.assert_allclose(rate_maps.ProcessSinglePixel([1, 2]), v[1, 2], rtol=0.01)
-
-
-def test_ratemaps_options_exported_and_reloaded(tmp_path, write_mifile, speckle_stack):
-    """Compute() exports the model and the fit options to RateMapsConfig.ini, _get_kw_from_config() and
-    LoadFromConfig() read them back."""
-    from DSH import Config as cf
-    beta, rate = 1.5, 0.5 + 10 * _known_velocity(shape=(8, 10))
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack,
-                         lambda displ: RM.g2m1_strexp(displ, 1.0, beta=beta), rate)
-    RM.RateMaps(cm, z_profile='StrExp', beta=beta).Compute(method='linfit', fit_corr=True, fit_yrange=[None, 0.95])
-    config_fname = os.path.join(cm.outFolder, 'RateMapsConfig.ini')
-    kw = RM._get_kw_from_config(cf.Config(config_fname))
-    assert kw['z_profile'] == 'StrExp' and kw['beta'] == beta
-    assert kw['method'] == 'linfit' and kw['fit_corr'] is True and kw['fit_yrange'] == [None, 0.95]
-    # Regression: LoadFromConfig() failed on RateMapsConfig.ini (AssertionError: Source dict missing required keys):
-    # the file had no configuration of the correlation maps ([kernel], [imgs_metadata], [corrmap_parameters])
-    reloaded = RM.LoadFromConfig(config_fname, cm.outFolder)
-    assert reloaded.zProfile == 'StrExp' and reloaded.beta == beta and reloaded.corr_maps.lagList == [1, 2, 4]
-    np.testing.assert_allclose(reloaded.ProcessSinglePixel([2, 3]), rate[2, 3], rtol=1e-4)
-    # Files written before: no [kernel] section, the correlation maps are read from CorrMapsConfig.ini
-    old_style = os.path.join(cm.outFolder, 'old_style.ini')
-    cf.ExportDict({'ratemap_parameters': {'z_profile': 'StrExp', 'beta': beta}}, old_style)
-    reloaded = RM.LoadFromConfig(old_style)
-    assert reloaded.beta == beta and reloaded.corr_maps.lagList == [1, 2, 4]
-
-
-def test_ratemaps_output_names_and_legacy_files(tmp_path, write_mifile, speckle_stack, caplog):
-    """Outputs are _rateMap.dat, _rateMap_metadata.ini and RateMapsConfig.ini (sections ratemap_parameters,
-    ratemap_metadata). Folders and configuration files written by VelMaps (_vMap.dat, VelMapsConfig.ini,
-    velmap_parameters, velmap_metadata) are still read, with a warning."""
-    import logging
-    import shutil
-    from DSH import Config as cf
-    q, v = 4.25, _known_velocity(shape=(8, 10))
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v)
-    out = cm.outFolder
-    rmaps = RM.RateMaps(cm, q_value=q).Compute()
-    for fname in ['_rateMap.dat', '_rateMap_metadata.ini', 'RateMapsConfig.ini']:
-        assert os.path.isfile(os.path.join(out, fname)), fname
-    conf = cf.Config(os.path.join(out, 'RateMapsConfig.ini'))
-    assert conf.HasSection('ratemap_parameters') and conf.HasSection('ratemap_metadata')
-
-    # Same folder as VelMaps would have written it
-    legacy = str(tmp_path / 'legacy')
-    shutil.copytree(out, legacy)
-    for new, old in [('_rateMap.dat', '_vMap.dat'), ('_rateMap_metadata.ini', '_vMap_metadata.ini'),
-                     ('RateMapsConfig.ini', 'VelMapsConfig.ini')]:
-        os.rename(os.path.join(legacy, new), os.path.join(legacy, old))
-    legacy_conf = os.path.join(legacy, 'VelMapsConfig.ini')
-    text = open(legacy_conf).read().replace('[ratemap_parameters]', '[velmap_parameters]').replace('[ratemap_metadata]', '[velmap_metadata]')
-    with open(legacy_conf, 'w') as f:
-        f.write(text)
-    legacy_cm = CM.LoadFromConfig(os.path.join(legacy, 'CorrMapsConfig.ini'), outFolder=legacy)
-    legacy_maps = RM.RateMaps(legacy_cm, q_value=q)
-    with caplog.at_level(logging.WARNING, logger='DSH.RateMaps'):
-        _, vmap_mifile = legacy_maps.GetMaps()
-        np.testing.assert_allclose(vmap_mifile.Read().reshape(rmaps.shape), rmaps)
-        np.testing.assert_allclose(legacy_maps.GetMIfile().Read(), rmaps.reshape((-1,) + v.shape))
-        kw = RM._get_kw_from_config(cf.Config(legacy_conf))
-    assert kw['q_value'] == q
-    assert sum('VelMaps' in rec.getMessage() for rec in caplog.records) == 3
-    legacy_maps.CloseMaps()
-
-
-def test_ratemaps_compute_multiproc(tmp_path, write_mifile, speckle_stack):
-    """Regression: ComputeMultiproc() failed on Windows (TypeError: cannot pickle 'BufferedReader': the processes
-    got the RateMaps object and open output files). Now each process loads its own CorrMaps and RateMaps.
-    Results and output files must be the same as with Compute(), also when the pixels are not a multiple of
-    the number of processes, and with chunks smaller than the blocks."""
-    from DSH import Config as cf
-    q, v = 4.25, _known_velocity(shape=(7, 11))
-    cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v)
-    out = cm.outFolder
-    kw = dict(method='linfit', fit_corr=True, fit_yrange=[None, 0.999])
-    single = RM.RateMaps(cm, q_value=q).Compute(**kw)
-    single_files = {f: open(os.path.join(out, f), 'rb').read() for f in ['_rateMap.dat', '_rateMap_metadata.ini']}
-    for f in single_files:
-        os.remove(os.path.join(out, f))
-
-    rate_maps = RM.RateMaps(cm, q_value=q)
-    multi = rate_maps.ComputeMultiproc(3, px_per_chunk=10, **kw)
-    # read back from the partial files, saved as float32 like the output of Compute()
-    np.testing.assert_allclose(multi, single, rtol=1e-6)
-    assert open(os.path.join(out, '_rateMap.dat'), 'rb').read() == single_files['_rateMap.dat']
-    assert cf.Config(os.path.join(out, '_rateMap_metadata.ini')).Get('MIfile', 'shape', None, int) == [single.shape[0], 7, 11]
-    assert cf.Config(os.path.join(out, 'RateMapsConfig.ini')).Get('ratemap_parameters', 'fit_corr', None, bool) is True
-    assert not [f for f in os.listdir(out) if f.startswith('_rateMap_0') or f.startswith('RateMapsConfig_')]
-    np.testing.assert_allclose(rate_maps.GetMIfile().Read(), np.broadcast_to(v, (single.shape[0],) + v.shape), rtol=1e-4)
-
-    # Two steps, as dsh-corrmaps does: partial files first, assembled later
-    assert rate_maps.ComputeMultiproc(2, assemble_after=False, **kw) is None
-    assert sorted(f for f in os.listdir(out) if f.startswith('_rateMap_0')) == ['_rateMap_00.dat', '_rateMap_01.dat']
-    np.testing.assert_allclose(rate_maps.AssembleMultiproc(), single, rtol=1e-6)
+    return lambda displ: DR.g2m1_parab(displ, q)
 
 
 # ---------------------------------------------------------------- Coarse-grained correlation maps
@@ -526,6 +271,7 @@ def test_load_merged_stack(tmp_path, write_mifile, speckle_stack, caplog):
         st.CloseAll()
 
 
+@pytest.mark.filterwarnings('ignore:Lag times')
 @pytest.mark.parametrize('merge', [True, False])
 def test_coarsegrained_ratemaps(tmp_path, write_mifile, speckle_stack, merge):
     """Correlation maps computed every 2 images, coarse-grained with bin_t=3 and loaded with CorrMaps.LoadCoarseGrained(),
@@ -540,16 +286,17 @@ def test_coarsegrained_ratemaps(tmp_path, write_mifile, speckle_stack, merge):
     # Configuration of the source maps, found in the source_folder recorded by MIstack.CoarseGrain()
     assert cg_maps.Kernel is not None and cg_maps.imgsMetadata is not None
     rate_maps = RM.RateMaps(cg_maps, q_value=q)
-    rmaps = rate_maps.Compute()
-    assert rmaps.shape == (4, 5 * 6)
-    np.testing.assert_allclose(rmaps, np.broadcast_to(_block_mean(v, 2).reshape(1, -1), rmaps.shape), rtol=0.01)
+    rmaps = rate_maps.Compute(return_maps=True)
+    assert rmaps.shape == (4, 5, 6)
+    np.testing.assert_allclose(rmaps, np.broadcast_to(_block_mean(v, 2), rmaps.shape), rtol=0.01)
     assert rate_maps.GetFPS() == pytest.approx(10.0 / 6)
-    for fname in ['_rateMap.dat', '_rateMap_metadata.ini', 'RateMapsConfig.ini']:
+    for fname in ['_rateMap.dat', 'RateMapsConfig.ini']:
         assert os.path.isfile(os.path.join(cg_folder, fname)), fname
     with pytest.raises(NotImplementedError):
         cg_maps.Compute()
 
 
+@pytest.mark.filterwarnings('ignore:Lag times')
 def test_coarsegrained_image_step(tmp_path, write_mifile, speckle_stack, caplog):
     """Files coarse-grained without source_folder: the image step of the source maps comes from corrmaps_config or
     img_step. Without them, 1 is assumed, with a warning (here, time delays are then twice too long)"""
@@ -563,20 +310,18 @@ def test_coarsegrained_image_step(tmp_path, write_mifile, speckle_stack, caplog)
         cg_maps = CM.LoadCoarseGrained(cg_path)
     assert 'img_step' in caplog.text
     assert cg_maps.imgRange[2] == 3 and cg_maps.Kernel is None
-    rates = RM.RateMaps(cg_maps, q_value=q).ProcessMultiPixel([[0, 0]], readConsecutive=v.size)
+    rates = RM.RateMaps(cg_maps, q_value=q).ProcessPixels([0, 0], v.size)['rate']
     np.testing.assert_allclose(rates, 0.5 * expected, rtol=0.01)
     for kw in [{'corrmaps_config': os.path.join(cm.outFolder, 'CorrMapsConfig.ini')}, {'img_step': 2}]:
         cg_maps = CM.LoadCoarseGrained(cg_path, **kw)
         assert cg_maps.imgRange[2] == 6
-        rates = RM.RateMaps(cg_maps, q_value=q).ProcessMultiPixel([[0, 0]], readConsecutive=v.size)
+        rates = RM.RateMaps(cg_maps, q_value=q).ProcessPixels([0, 0], v.size)['rate']
         np.testing.assert_allclose(rates, expected, rtol=0.01)
 
 
-def test_ratemaps_without_zero_lag(tmp_path, write_mifile, speckle_stack, caplog):
-    """Regression: RateMaps needed the maps of lag 0 (d0). Without them (coarse-grained with excludeIdxs=[0], or
-    CorrMaps.Compute(save_autocorr=False)) it took the shortest negative lag as lag 0, and with signed_lags=True its
-    correlations (set to 1) were fitted as zero displacement. Coarse-graining lag 0 with other lags (bin_tau>1)
-    gives a warning when the maps are loaded"""
+def test_coarsegrained_without_zero_lag(tmp_path, write_mifile, speckle_stack, caplog):
+    """Maps coarse-grained without lag 0 (excludeIdxs=[0]) give back the rates. Coarse-graining lag 0 with other lags
+    (bin_tau>1) gives a warning when the maps are loaded"""
     import logging
     q, v = 4.25, _known_velocity()
     cm = _model_corrmaps(tmp_path, write_mifile, speckle_stack, _parab(q), v)
@@ -588,17 +333,14 @@ def test_ratemaps_without_zero_lag(tmp_path, write_mifile, speckle_stack, caplog
 
     cg_maps = CM.LoadCoarseGrained(_coarse_grain(cm, str(tmp_path / 'cg'), True, excludeIdxs=[0]))
     assert cg_maps.GetCorrMaps().IdxList == [1, 2, 4]
-    vel, _, _, mask = RM.RateMaps(cg_maps, q_value=q).ProcessMultiPixel([[0, 0]], readConsecutive=v.size,
-                                                                       simpleOut=False, **kw)
-    np.testing.assert_allclose(vel, expected, rtol=0.01)
-    assert mask.shape == (v.size, 7, 12)   # lags -4, -2, -1, 0, 1, 2, 4
-    os.remove(os.path.join(cm.outFolder, 'CorrMap_d0.dat'))
-    rates = RM.RateMaps(cm, q_value=q).ProcessMultiPixel([[0, 0]], readConsecutive=v.size, **kw)
-    np.testing.assert_allclose(rates, expected, rtol=0.01)
+    res = RM.RateMaps(cg_maps, q_value=q, **kw).ProcessPixels([0, 0], v.size)
+    np.testing.assert_allclose(res['rate'], expected, rtol=0.01)
+    assert res['mask'].shape == (v.size, 7, 12)   # lags -4, -2, -1, 0, 1, 2, 4
 
 
+@pytest.mark.filterwarnings('ignore:Lag times')
 def test_coarsegrained_multiproc_and_reload(tmp_path, write_mifile, speckle_stack):
-    """RateMaps.ComputeMultiproc() on coarse-grained maps: every process loads them from the CorrMapsConfig.ini written
+    """RateMaps.ComputeMultiproc() on coarse-grained maps: every process loads them from the RateMapsConfig.ini written
     in outFolder, with their image step (here given with img_step: the source maps are unknown).
     RateMaps.LoadFromConfig() loads them back from RateMapsConfig.ini"""
     from DSH import Config as cf
@@ -608,18 +350,19 @@ def test_coarsegrained_multiproc_and_reload(tmp_path, write_mifile, speckle_stac
     _forget_source(cg_path)
     cg_maps = CM.LoadCoarseGrained(cg_path, img_step=2)
     out = cg_maps.outFolder
-    single = RM.RateMaps(cg_maps, q_value=q).Compute()
-    multi = RM.RateMaps(cg_maps, q_value=q).ComputeMultiproc(2)
-    np.testing.assert_allclose(multi, single, rtol=1e-6)
-    np.testing.assert_allclose(multi, np.broadcast_to(v.reshape(1, -1), multi.shape), rtol=0.01)
+    single = RM.RateMaps(cg_maps, q_value=q).Compute(return_maps=True)
+    multi = RM.RateMaps(cg_maps, q_value=q).ComputeMultiproc(2, return_maps=True)
+    np.testing.assert_array_equal(multi, single)
+    np.testing.assert_allclose(multi, np.broadcast_to(v, multi.shape), rtol=0.01)
     # paths relative to outFolder, so that the folder can be moved
-    assert cf.Config(os.path.join(out, 'CorrMapsConfig.ini')).Get(CM.COARSEGRAIN_SECTION, 'cg_path') == 'cmaps_cg.dat'
+    assert cf.Config(os.path.join(out, 'RateMapsConfig.ini')).Get(CM.COARSEGRAIN_SECTION, 'cg_path') == 'cmaps_cg.dat'
     reloaded = RM.LoadFromConfig(os.path.join(out, 'RateMapsConfig.ini'), out)
     assert isinstance(reloaded.corr_maps, CM.CoarseGrainedCorrMaps)
     assert reloaded.corr_maps.imgRange == [0, 24, 6]
-    np.testing.assert_allclose(reloaded.ProcessSinglePixel([2, 3]), v[2, 3], rtol=0.01)
+    np.testing.assert_allclose(reloaded.ProcessPixels([2, 3])['rate'], v[2, 3], rtol=0.01)
 
 
+@pytest.mark.filterwarnings('ignore:Lag times')
 def test_coarsegrained_out_folder(tmp_path, write_mifile, speckle_stack):
     """Maps coarse-grained into the folder of the source correlation maps: their rate maps would overwrite those of
     the source maps (and ComputeMultiproc() would read the source maps), so another outFolder is needed"""

@@ -147,8 +147,8 @@ def test_default_config_files_are_installed():
 
 @pytest.mark.parametrize('n_proc', [1, 2])
 def test_corrmaps_cli_rate_maps(tmp_path, monkeypatch, write_mifile, speckle_stack, n_proc):
-    """dsh-corrmaps computes correlation maps, rate maps (in parallel with n_proc > 1: ComputeMultiproc(),
-    then AssembleMultiproc()), displacements and gradients, with the options of [ratemap_parameters]."""
+    """dsh-corrmaps computes correlation maps, rate maps (in parallel with n_proc > 1: ComputeMultiproc()),
+    displacements and gradients, with the options of [ratemap_parameters]."""
     meta = {'hdr_len': 0, 'shape': [6, 20, 24], 'px_format': 'f', 'fps': 1.0, 'px_size': 1.0}
     write_mifile(speckle_stack(n_img=6, shape=(20, 24)).astype(np.float32), name='images')
     Config.ExportDict(meta, str(tmp_path / 'images_metadata.ini'), section_name='MIfile')
@@ -161,12 +161,12 @@ def test_corrmaps_cli_rate_maps(tmp_path, monkeypatch, write_mifile, speckle_sta
     monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-silent', '-skip_naff'])
     serial_corrmap_calc.main()
     out = tmp_path / 'cli'
-    for fname in ['_rateMap.dat', '_rateMap_metadata.ini', 'RateMapsConfig.ini', '_displMap.dat',
-                  '_rateMap_grad1.dat', '_displMap_grad2.dat']:
+    for fname in ['_rateMap.dat', '_rateMap_rss.dat', 'RateMapsConfig.ini', '_displMap.dat',
+                  '_rateMap_grad1.dat', '_displMap_grad2.dat', 'analysis_log.txt']:
         assert (out / fname).is_file(), fname
-    assert not [f for f in os.listdir(out) if f.startswith('_rateMap_0')]
     conf = Config.Config(str(out / 'RateMapsConfig.ini'))
     assert conf.Get('ratemap_parameters', 'q_value', None, float) == 2.0
     assert conf.Get('ratemap_parameters', 'fit_corr', None, bool) is True
-    rmaps = MIfile.MIfile(str(out / '_rateMap.dat'), str(out / '_rateMap_metadata.ini')).Read()
+    rmaps = MIfile.MIfile(str(out / '_rateMap.dat'), conf.ToDict(section='ratemap_metadata')).Read()
     assert rmaps.shape == (6, 20, 24)
+    assert ('RateMaps.ComputeMultiproc' if n_proc > 1 else 'RateMaps.Compute') in (out / 'analysis_log.txt').read_text()
