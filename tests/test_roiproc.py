@@ -504,27 +504,52 @@ def _write_cI(path, corr, lags, times, idx=None, d0=0.8):
 CI_LAGS = [1, 2, 3, 4, 6, 8, 12, 16, 24]
 
 
-@pytest.mark.parametrize('z_profile, q, beta, rate0', [('StrExp', 1.0, 1.0, 0.5), ('StrExp', 1.0, 1.5, 0.5), ('Parabolic', 4.25, 1.0, 0.2)])
-def test_compute_rates_slowly_varying_rate(tmp_path, rng, z_profile, q, beta, rate0):
+@pytest.mark.parametrize('corr_model, q, params, rate0', [('strexp', 1.0, None, 0.5), ('strexp', 1.0, {'beta': 1.5}, 0.5),
+                                                          ('parabolic', 4.25, None, 0.2)])
+def test_compute_rates_slowly_varying_rate(tmp_path, rng, corr_model, q, params, rate0):
     """A rate changing slowly compared with the decay of the correlations is recovered time by time;
     the output file has the columns of the docstring, and corr_rms is the noise of the correlations."""
     fps, noise = 10.0, 0.01
     t = np.arange(400) / fps
     rate = rate0 * (1 + 0.3 * np.sin(t / 6))
-    corr = DR.corr_from_rate(rate, CI_LAGS, 1 / fps, z_profile=z_profile, q=q, beta=beta)
+    corr = DR.corr_from_rate(rate, CI_LAGS, 1 / fps, corr_model=corr_model, q=q, params=params)
     corr += rng.normal(0, noise, corr.shape)
     fname = _write_cI(tmp_path / 'cI_ROI003_e01.dat', corr, CI_LAGS, t)
-    res = RP.ComputeRates(fname, z_profile=z_profile, q=q, beta=beta, symm_only=True)
+    res = RP.ComputeRates(fname, corr_model=corr_model, q=q, params=params, symm_only=True)
     assert res['fname'] == str(tmp_path / 'rate_ROI003_e01.dat')
     assert np.nanmedian(np.abs(res['rate'] / rate - 1)) < 0.02
     assert np.nanmedian(res['corr_rms']) == pytest.approx(noise, rel=0.3)
+    columns = ['idx', 't', 'rate', 'corr_rms', 'offset', 'rate_err', 'offset_err', 'rss', 'num_delays']
     with open(res['fname']) as f:
-        assert f.readline().strip('#\n').split('\t') == ['idx', 't', 'rate', 'corr_rms', 'offset', 'fit_err', 'num_delays']
+        assert f.readline().strip('#\n').split('\t') == columns
     saved = np.loadtxt(res['fname'], ndmin=2)
-    for i, col in enumerate(['idx', 't', 'rate', 'corr_rms', 'offset', 'fit_err', 'num_delays']):
+    for i, col in enumerate(columns):
         np.testing.assert_allclose(saved[:, i], res[col])
     # the same as DecayRates.rate_timetrace() on the correlations [lag, time]
-    np.testing.assert_allclose(res['rate'], DR.rate_timetrace(corr, CI_LAGS, times=t, z_profile=z_profile, q=q, beta=beta, symm_only=True))
+    np.testing.assert_allclose(res['rate'], DR.rate_timetrace(corr, CI_LAGS, times=t, corr_model=corr_model, q=q, params=params,
+                                                              symm_only=True))
+
+
+@pytest.mark.parametrize('mode', ['pixel', 'free'])
+def test_compute_rates_fitted_param(tmp_path, rng, mode):
+    """Parameters of the model fitted with the rate: their values and errors are saved in columns <name>, <name>_err
+    (the same on every line for 'pixel'), and corr_rms uses them"""
+    fps, noise, beta = 10.0, 0.005, 1.5
+    t = np.arange(300) / fps
+    rate = np.full(len(t), 0.5)
+    corr = DR.corr_from_rate(rate, CI_LAGS, 1 / fps, corr_model='strexp', params={'beta': beta})
+    corr += rng.normal(0, noise, corr.shape)
+    fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr, CI_LAGS, t)
+    res = RP.ComputeRates(fname, params={'beta': {'mode': mode, 'bounds': [0.3, 3]}}, fit_corr=True)
+    with open(res['fname']) as f:
+        assert f.readline().strip('#\n').split('\t')[-2:] == ['beta', 'beta_err']
+    assert np.nanmedian(res['beta']) == pytest.approx(beta, rel=0.05)
+    assert np.nanmedian(np.abs(res['rate'] / 0.5 - 1)) < 0.03
+    assert np.nanmedian(res['corr_rms']) == pytest.approx(noise, rel=0.3)
+    if mode == 'pixel':
+        assert np.all(res['beta'] == res['beta'][0]) and res['beta_err'][0] < 0.01
+    with pytest.raises(ValueError):
+        RP.ComputeRates(fname, params={'beta': {'mode': mode}}, regularized=True)
 
 
 def test_compute_rates_nonuniform_times(tmp_path, rng):
@@ -532,7 +557,7 @@ def test_compute_rates_nonuniform_times(tmp_path, rng):
     the regularized fit, which needs uniform sampling, raises ValueError."""
     t = np.concatenate([np.arange(150) * 0.1, 15 + np.arange(1, 101) * 0.3])
     rate = np.full(len(t), 0.5)
-    corr = DR.corr_from_rate(rate, CI_LAGS, times=t, z_profile='StrExp') + rng.normal(0, 0.01, (len(CI_LAGS), len(t)))
+    corr = DR.corr_from_rate(rate, CI_LAGS, times=t, corr_model='strexp') + rng.normal(0, 0.01, (len(CI_LAGS), len(t)))
     fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr, CI_LAGS, t)
     res = RP.ComputeRates(fname)
     for part in [slice(10, 140), slice(160, -10)]:
@@ -548,7 +573,7 @@ def test_compute_rates_regularized_fast_change(tmp_path, rng):
     t = np.arange(300) / fps
     rate = 0.2 + 2.0 * np.exp(-0.5 * ((t - 30) / 1.0) ** 2)
     lags = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50]
-    corr = DR.corr_from_rate(rate, lags, 1 / fps, z_profile='StrExp') + rng.normal(0, 0.02, (len(lags), len(t)))
+    corr = DR.corr_from_rate(rate, lags, 1 / fps, corr_model='strexp') + rng.normal(0, 0.02, (len(lags), len(t)))
     fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr, lags, t)
     qs = RP.ComputeRates(fname, symm_only=True)
     reg = RP.ComputeRates(fname, regularized=True, reg_param=1e-2, save_prefix='rateReg')
@@ -568,14 +593,14 @@ def test_compute_rates_ref_step(tmp_path, rng, caplog):
     fps, lags = 10.0, [2, 3, 4, 6, 8, 12, 16]
     t = np.arange(400) / fps
     rate = np.full(len(t), 0.8)
-    corr = DR.corr_from_rate(rate, lags, 1 / fps, z_profile='StrExp') + rng.normal(0, 0.01, (len(lags), len(t)))
+    corr = DR.corr_from_rate(rate, lags, 1 / fps, corr_model='strexp') + rng.normal(0, 0.01, (len(lags), len(t)))
     fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr[:, ::2], lags, t[::2], idx=np.arange(0, len(t), 2))
     with caplog.at_level(logging.WARNING, logger='DSH.ROIproc'):
         res = RP.ComputeRates(fname, ref_step=2)
     assert 'not multiples of ref_step=2' in caplog.text
     assert np.nanmedian(np.abs(res['rate'] / 0.8 - 1)) < 0.02
     keep = [i for i, lag in enumerate(lags) if lag % 2 == 0]
-    expected = DR.rate_timetrace(corr[keep, ::2], [lags[i] // 2 for i in keep], times=t[::2], z_profile='StrExp')
+    expected = DR.rate_timetrace(corr[keep, ::2], [lags[i] // 2 for i in keep], times=t[::2], corr_model='strexp')
     np.testing.assert_allclose(res['rate'], expected)
 
 
