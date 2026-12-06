@@ -65,7 +65,10 @@ def _write_array(fh, data, px_format, max_chunk_elems=None):
         rows = max(1, chunk_elems // row_elems)
         chunks = (data[i:i+rows] for i in range(0, data.shape[0], rows))
     for chunk in chunks:
-        block = chunk.astype(out_dtype, order='C', copy=False)
+        # values that do not fit in out_dtype were reported before writing (CheckCastOverflow()):
+        # no second warning from NumPy
+        with np.errstate(over='ignore', invalid='ignore'):
+            block = chunk.astype(out_dtype, order='C', copy=False)
         fh.write(memoryview(block).cast('B'))
 
 
