@@ -38,6 +38,15 @@ def LoadFolder(mi_folder, config_fname, config_section='MIfile', mi_prefix='', m
     return mi_stack
 
 
+def _GetValuesDtype(mi_list):
+    """dtype of the values returned by MIstack.GetValues() for the MIfiles in mi_list (None elements are ignored):
+    float32 if all pixel values are exactly represented in float32 (px_format 'f', or integers of 8 or 16 bits,
+    or bool), float64 otherwise (e.g. 'd', 32-bit integers)"""
+    if all(cur_mi.PixelFormat in ('f', 'b', 'B', 'h', 'H', '?') for cur_mi in mi_list if cur_mi is not None):
+        return np.float32
+    return np.float64
+
+
 def _SelectLagIndexes(stack, idx_list=None, excludeIdxs=[]):
     """Sorted list of valid lag indexes of a stack, restricted to idx_list and without excludeIdxs.
  
@@ -575,8 +584,16 @@ class MIstack():
         zStep:            Multiplicative factor for converting MIindex into lagtime (in image units)
                           Useful whenever the current MIfile was generated processing every N images
         mask_cropROI:     if working with masks, specify ROI to be loaded. Is shape should correspond to the mask
+
+        Returns
+        -------
+        res :             array [pixel, lag, time] (with readConsecutive>1, the first axis has len(pxLocs) x readConsecutive
+                          elements: the readConsecutive pixels of each location one after the other), eventually squeezed.
+                          Values that are not available (lagFlip, with times smaller than the lag) are NaN.
+                          dtype: float32 if all MIfiles have pixels exactly represented in float32 (px_format 'f', or
+                          integers of 8 or 16 bits), float64 otherwise (e.g. 'd', 32-bit integers) and with masks (averages)
         """
-        
+
         assert self._loaded, 'MIstack needs to be loaded first'
         if (type(pxLocs[0]) not in [list, tuple, np.ndarray]):
             pxLocs = [pxLocs]
@@ -597,39 +614,74 @@ class MIstack():
             lagFlip = False
         if (type(lagFlip) not in [list, tuple, np.ndarray]):
             lagFlip = np.ones_like(idx_list, dtype=bool)*lagFlip
-        if readConsecutive>1:
-            res_shape = (len(pxLocs), len(idx_list), len(tList), readConsecutive)
+        readConsecutive = max(1, int(readConsecutive))
+        n_px, n_lag, n_t = len(pxLocs), len(idx_list), len(tList)
+        mi_list = [self.MIfiles[self.IdxList.index(idx_list[lidx])] for lidx in range(n_lag)]
+
+        def _image_indexes(lidx):
+            """indexes of the images to read for the times of tList (and positions of these times in tList)"""
+            t_arr = np.asarray(tList, dtype=np.int64).reshape(-1)
+            if lagFlip[lidx]:
+                # tList is in units of MIfile frames, lags in image units (one frame every zStep images)
+                shift = int(idx_list[lidx]/zStep)
+                t_pos = np.flatnonzero(t_arr >= shift)
+                return t_arr[t_pos] - shift, t_pos
+            return t_arr, np.arange(n_t)
+
+        if use_mask:
+            # averages on masks: float64
+            res = np.full((n_px, n_lag, n_t), np.nan)
+            for lidx, cur_mifile in enumerate(mi_list):
+                if cur_mifile is None:
+                    continue
+                img_idxs, t_pos = _image_indexes(lidx)
+                for img_idx, tidx in zip(img_idxs, t_pos):
+                    # each image is read once for all masks
+                    cur_img = cur_mifile.GetImage(img_idx=img_idx, cropROI=mask_cropROI)
+                    for pidx in range(n_px):
+                        res[pidx, lidx, tidx] = np.nanmean(np.multiply(cur_img, pxLocs[pidx], dtype=np.float64)) * 1.0/mask_avg[pidx]
+            if readConsecutive>1:
+                # as many rows as pixels read (all equal for one mask)
+                res = np.repeat(res, readConsecutive, axis=0)
         else:
-            res_shape = (len(pxLocs), len(idx_list), len(tList))
-        res = np.ones(res_shape)*np.nan
-        for lidx in range(res.shape[1]):
-            cur_midx = self.IdxList.index(idx_list[lidx])
-            cur_mifile = self.MIfiles[cur_midx]
-            if cur_mifile is not None:
-                for tidx in range(res.shape[2]):
-                    if lagFlip[lidx]:
-                        # tList is in units of MIfile frames, lags in image units (one frame every zStep images)
-                        if tList[tidx] >= int(idx_list[lidx]/zStep):
-                            img_idx = tList[tidx]-int(idx_list[lidx]/zStep)
-                        else:
-                            img_idx = None
-                    else:
-                        img_idx = tList[tidx]
-                    if img_idx is not None:
-                        for pidx in range(res.shape[0]):
-                            if use_mask:
-                                res[pidx, lidx, tidx] = np.nanmean(np.multiply(cur_mifile.GetImage(img_idx=img_idx, cropROI=mask_cropROI), pxLocs[pidx], dtype=np.float64)) * 1.0/mask_avg[pidx]
-                            else:
-                                px_values = cur_mifile._read_pixels(px_num=readConsecutive,\
-                                           seek_pos=cur_mifile._get_offset(img_idx=img_idx, row_idx=pxLocs[pidx][0], col_idx=pxLocs[pidx][1]))
-                                # one pixel: res[pidx, lidx, tidx] is a single element, and an array
-                                # cannot be assigned to it (NumPy 2.5)
-                                res[pidx, lidx, tidx] = px_values if readConsecutive>1 else px_values[0]
-        if readConsecutive>1:
-            res = np.moveaxis(res, -1, 1)
-            new_shape = (res.shape[0]*res.shape[1], res.shape[2], res.shape[3])
-            res = res.reshape(new_shape)
-            
+            # final layout [pixel (x readConsecutive), lag, time], allocated once
+            res = np.full((n_px * readConsecutive, n_lag, n_t), np.nan, dtype=_GetValuesDtype(mi_list))
+            rows = np.asarray([loc[0] for loc in pxLocs], dtype=np.int64)
+            cols = np.asarray([loc[1] for loc in pxLocs], dtype=np.int64)
+            # pixels are read from memory-mapped files (one mapping per file, shared by the MIfiles of a merged file):
+            # only the pages holding the requested pixels are read
+            file_maps = {}
+            try:
+                for lidx, cur_mifile in enumerate(mi_list):
+                    if cur_mifile is None:
+                        continue
+                    img_idxs, t_pos = _image_indexes(lidx)
+                    if len(t_pos) == 0:
+                        continue
+                    width, px_per_img = int(cur_mifile.ImgWidth), int(cur_mifile.PxPerImg)
+                    # [location, consecutive pixel] -> flattened: row of res
+                    px_idx = ((rows * width + cols)[:, None] + np.arange(readConsecutive)[None, :]).reshape(-1)
+                    if np.any(img_idxs < 0) or np.any(img_idxs >= int(cur_mifile.ImgNumber)):
+                        raise IOError('MIstack.GetValues: image indexes out of range [0, {0}) for MIfile {1}'.format(
+                            int(cur_mifile.ImgNumber), cur_mifile.FileName))
+                    if np.any(px_idx < 0) or np.any(px_idx >= px_per_img):
+                        # pixels read beyond the end of the image (e.g. readConsecutive from the last pixels):
+                        # contiguous pixels of the file are read, as they are stored
+                        for img_idx, tidx in zip(img_idxs, t_pos):
+                            for pidx in range(n_px):
+                                res[pidx*readConsecutive:(pidx+1)*readConsecutive, lidx, tidx] = cur_mifile._read_pixels(px_num=readConsecutive,
+                                    seek_pos=cur_mifile._get_offset(img_idx=img_idx, row_idx=rows[pidx], col_idx=cols[pidx]))
+                        continue
+                    fname = cur_mifile.FileName
+                    if fname not in file_maps:
+                        file_maps[fname] = MI._map_file(fname)
+                    pixels = cur_mifile._map_pixels(file_maps[fname])
+                    res[:, lidx, t_pos] = pixels[img_idxs[:, None], px_idx[None, :]].T
+                    del pixels
+            finally:
+                # release the files
+                file_maps.clear()
+
         if do_squeeze:
             return np.squeeze(res)
         else:
