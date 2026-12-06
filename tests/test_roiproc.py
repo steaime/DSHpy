@@ -227,8 +227,9 @@ def test_dls_matches_numpy(tmp_path, write_mifile, rng):
         for ridx in [0, 1, 2, 3, 5]:
             cI = np.loadtxt(out / 'cI_ROI{0:03d}_e00.dat'.format(ridx), ndmin=2)
             np.testing.assert_array_equal(cI[:, 0], reftimes)
-            if tag != 'ref':
-                np.testing.assert_allclose(cI[:, 2], d0[list(reftimes), ridx], rtol=1e-10)
+            # Regression: with a subset of reference times, the d0 column held the contrast of the
+            # images 0, 1, 2, ... instead of that of the reference times
+            np.testing.assert_allclose(cI[:, 2], d0[list(reftimes), ridx], rtol=1e-10)
             for li, lag in enumerate(lags):
                 for k, t in enumerate(reftimes):
                     if t + lag < 15:

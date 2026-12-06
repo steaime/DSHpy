@@ -2477,7 +2477,8 @@ class ROIproc():
                                                                                                     cur_lagidx[lidx], cur_lagtimes[lidx], cur_stack2[lidx]), 
                                                 fLog=fout, logLevel=logging.DEBUG, add_prefix='\n'+sf.TimeStr()+' | DEBUG: ')
                                 if cur_lagtimes[lidx]==0:
-                                    cI[:,ref_tidx,cur_lagidx[lidx]] = all_d0[:,ref_tidx]
+                                    # all_d0 has one column per time (not per reference time of DLS_reftimes)
+                                    cI[:,ref_tidx,cur_lagidx[lidx]] = all_d0[:,DLS_reftimes[ref_tidx]]
                                 else:
                                     # 'classic' cI formula
                                     if self.DebugMode or self.log_verbose > 2:
