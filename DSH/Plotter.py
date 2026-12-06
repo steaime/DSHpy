@@ -86,6 +86,7 @@ from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 
 from DSH import DLSfuncs
+from DSH import DecayRates as DR
 
 logger = logging.getLogger(__name__)
 
@@ -1003,6 +1004,241 @@ class Plotter():
             xlabel = r'$\tau$ [images]' if xlabel is None else xlabel
         return self.Curves(delays, [corr[:, t] for t in times], labels=labels, style=style, xscale=xscale,
                            xlabel=xlabel, ylabel=ylabel, title=title, ax=ax, save_path=save_path, dpi=dpi, **plot_kw)
+
+    # ------------------------------------------------------------------
+    # DecayRates, RateMaps, RatioMaps
+    # ------------------------------------------------------------------
+
+    def CorrModels(self, models, displ=None, q=1.0, labels=None, style='lines', xlabel=r'$D$', ylabel=r'$c_I$',
+                   title=None, legend=None, ax=None, save_path=None, dpi=None, **plot_kw):
+        """Correlation models of DecayRates (DecayRates.CorrModel) as a function of the decay D
+
+        Parameters
+        ----------
+        models :  model (CorrModel, or its name), or list of models. A model with the values of its parameters is
+                  a tuple (model, {name: value}), e.g. ('strexp', {'beta': 0.6})
+        displ :   None (q*D from 0 to 10) or 1D array of decays D
+        q :       scattering vector
+        labels :  None (name of the model and values of its parameters) or list of str, one per model
+        style :   'lines' (default), 'markers' or 'both'
+        xlabel, ylabel, title : labels
+        legend :  None (legend if there are several models), True or False
+        ax :      None (new figure) or Axes to draw on
+        save_path, dpi : save the figure, with this resolution
+        plot_kw : other arguments of matplotlib.pyplot.plot()
+
+        Returns
+        -------
+        fig, ax
+        """
+        if isinstance(models, (str, tuple, DR.CorrModel)):
+            models = [models]
+        specs = []
+        for cur in models:
+            model, values = (cur[0], dict(cur[1])) if isinstance(cur, tuple) else (cur, {})
+            specs.append((DR.CorrModel(model), values))
+        displ = np.linspace(0.0, 10.0 / q, 501) if displ is None else np.asarray(displ, dtype=float)
+        if labels is None:
+            labels = [model.name + ''.join(', {0}={1:g}'.format(k, v) for k, v in values.items()) for model, values in specs]
+        ys = [model(displ, q, **values) for model, values in specs]
+        return self.Curves(displ, ys, labels=labels, style=style, xlabel=xlabel, ylabel=ylabel, title=title,
+                           legend=(len(specs) > 1) if legend is None else legend, ax=ax, save_path=save_path, dpi=dpi,
+                           **plot_kw)
+
+    def RateFit(self, result, times=None, dt=1.0, reference=None, reference_label='reference', errors=True,
+                xlabel='time', ylabel='rate', title=None, ax=None, save_path=None, dpi=None):
+        """Result of a quasi-stationary analysis (DecayRates.rate_timetrace() with full_output=True, or
+        RateMaps.ProcessPixels() of one pixel): the rate as a function of time, and the time delays fitted
+
+        Parameters
+        ----------
+        result :    dict given by rate_timetrace(full_output=True) for one correlation timetrace,
+                    or by RateMaps.ProcessPixels() for one pixel
+        times :     None or 1D array, time of every sample. None: index of the sample times dt
+                    (for RateMaps.ProcessPixels(): frame of the correlation maps, its 'times', times dt)
+        dt :        time between samples, if times is None. The delays are shown in units of dt
+        reference : None, or 1D array of rates at the same times (e.g. the true rate), shown as a line
+        reference_label : label of the reference
+        errors :    if True, error bars on the rate ('rate_err')
+        xlabel, ylabel, title : labels of the panel of the rate (xlabel: also of the panel of the delays)
+        ax :        None (new figure) or sequence of 2 Axes
+        save_path, dpi : save the figure, with this resolution
+
+        Returns
+        -------
+        fig, axes : array of 2 Axes, the rate and the delays fitted at every time (black). The delays are signed:
+                    negative for correlations with earlier times, c(t-tau, t)
+        """
+        rate, mask = np.asarray(result['rate'], dtype=float), np.asarray(result['mask'])
+        if rate.ndim == 2:
+            if rate.shape[0] != 1:
+                raise ValueError('RateFit shows the result of one timetrace or pixel ({0} given)'.format(rate.shape[0]))
+            rate, mask = rate[0], mask[0]
+        err = None
+        if errors and result.get('rate_err', None) is not None:
+            err = np.asarray(result['rate_err'], dtype=float).reshape(rate.shape)
+        if times is None:
+            times = (np.asarray(result['times']) if 'times' in result else np.arange(len(rate))) * dt
+        times = np.asarray(times, dtype=float)
+        signed = np.where(np.asarray(result['lag_flip'], dtype=bool), -1.0, 1.0) * np.asarray(result['lags'], dtype=float) * dt
+        with self._Begin(ax, 2, 1, sharex=True) as (fig, axes):
+            if reference is not None:
+                self._PlotSeries(axes[0], times, reference, 0, 'lines', label=reference_label)
+            self._PlotSeries(axes[0], times, rate, 1, 'markers', err=err, label='fit')
+            axes[0].legend()
+            self._Labels(axes[0], None, ylabel, title)
+            half = 0.5 * (times[-1] - times[0]) / max(len(times) - 1, 1) if len(times) > 1 else 0.5
+            self._DrawImage(fig, axes[1], mask.astype(float), extent=[times[0] - half, times[-1] + half, len(signed) - 0.5, -0.5],
+                            cmap='Greys', vmin=0, vmax=1, colorbar=False, aspect='auto')
+            ticks = np.unique(np.round(np.linspace(0, len(signed) - 1, min(len(signed), 7))).astype(int))
+            axes[1].set_yticks(ticks)
+            axes[1].set_yticklabels(['{0:+.3g}'.format(signed[i]) for i in ticks])
+            self._Labels(axes[1], xlabel, 'delays fitted')
+            return self._Finish(fig, axes, save_path, dpi)
+
+    @staticmethod
+    def _MapExtent(img, px_size, physical_units, length_units):
+        """extent (pixel centers at integer coordinates, row 0 at the top) and axis labels of a map"""
+        px = px_size if physical_units else 1.0
+        extent = [-0.5 * px, (img.shape[1] - 0.5) * px, (img.shape[0] - 0.5) * px, -0.5 * px]
+        if physical_units:
+            units = '' if length_units is None else ' [{0}]'.format(length_units)
+            return extent, 'x' + units, 'y' + units
+        return extent, 'x [px]', 'y [px]'
+
+    @staticmethod
+    def _RateMapsTimes(rate_maps, num_frames):
+        """Times (s) of the frames of the maps of RateMaps: image of every frame / frame rate of the images"""
+        fps = rate_maps.GetFPS()  # loads the metadata (validated t_range)
+        img_range, t_range = rate_maps.corr_maps.imgRange, rate_maps.tRange
+        img_fps = fps * t_range[2] * img_range[2]
+        frames = t_range[0] + np.arange(num_frames) * t_range[2]
+        return (img_range[0] + frames * img_range[2]) / img_fps
+
+    def RateMap(self, rate_maps, frame=0, name='rate', physical_units=False, length_units=None, cmap=None,
+                vmin=None, vmax=None, colorbar=True, colorbar_label=None, title=None, ax=None, save_path=None, dpi=None,
+                **imshow_kw):
+        """Shows one frame of the maps computed by RateMaps
+
+        Parameters
+        ----------
+        rate_maps :      RateMaps (maps already computed)
+        frame :          index of the frame (time) in the maps (0 for parameters fitted with mode 'pixel')
+        name :           'rate' (default), 'offset', 'rate_err', 'offset_err', 'rss', 'displ' (see
+                         RateMaps.CalcDisplacements()), or a parameter of the model fitted with mode 'free' or 'pixel',
+                         or its error ('<name>_err'): see RateMaps.GetMaps()
+        physical_units : if True, axes in physical units (px_size of the maps), otherwise in pixels of the maps
+        length_units :   None or str, units of px_size, for the axis labels
+        cmap, vmin, vmax, colorbar : colour scale, as in Image()
+        colorbar_label : None (name) or str
+        title :          None (no title) or str
+        ax :             None (new figure) or Axes to draw on
+        save_path, dpi : save the figure, with this resolution
+        imshow_kw :      other arguments of matplotlib.pyplot.imshow()
+
+        Returns
+        -------
+        fig, ax
+        """
+        mifile = rate_maps.GetMaps(name)
+        try:
+            _OpenSource(mifile)
+            img = np.asarray(mifile.GetImage(frame), dtype=float)
+        finally:
+            mifile.Close()
+        extent, xlabel, ylabel = self._MapExtent(img, rate_maps.GetPixelSize(), physical_units, length_units)
+        return self.Image(img, extent=extent, cmap=cmap, vmin=vmin, vmax=vmax, colorbar=colorbar,
+                          colorbar_label=name if colorbar_label is None else colorbar_label, xlabel=xlabel, ylabel=ylabel,
+                          title=title, ax=ax, save_path=save_path, dpi=dpi, **imshow_kw)
+
+    def RateTimetrace(self, rate_maps, px_locs, name='rate', errors=False, physical_units=True, labels=None,
+                      style='markers', xlabel=None, ylabel=None, title=None, ax=None, save_path=None, dpi=None, **plot_kw):
+        """Values of the maps computed by RateMaps at a few pixels, as a function of time
+
+        Parameters
+        ----------
+        rate_maps :      RateMaps (maps already computed)
+        px_locs :        pixel location (row, col) in the maps, or list of pixel locations
+        name :           map (see RateMap())
+        errors :         if True, error bars from the map of the errors ('rate_err' for 'rate', '<name>_err' otherwise)
+        physical_units : if True, time in seconds (time of the images correlated), otherwise frame index of the maps
+        labels :         None ('(row, col)') or list of str, one per pixel
+        style :          'markers' (default), 'lines' or 'both'
+        xlabel, ylabel, title : labels (default: according to physical_units, and name)
+        ax :             None (new figure) or Axes to draw on
+        save_path, dpi : save the figure, with this resolution
+        plot_kw :        other arguments of matplotlib.pyplot.plot() (or errorbar())
+
+        Returns
+        -------
+        fig, ax
+        """
+        if np.ndim(px_locs) == 1:
+            px_locs = [px_locs]
+        px_locs = [tuple(int(v) for v in loc) for loc in px_locs]
+
+        def _traces(map_name):
+            mifile = rate_maps.GetMaps(map_name)
+            try:
+                return np.atleast_2d(np.asarray(mifile.GetTimetraces(px_locs), dtype=float))
+            finally:
+                mifile.Close()
+        traces = _traces(name)
+        err = None
+        if errors:
+            err = _traces('rate_err' if name == 'rate' else name + '_err')
+        num_frames = traces.shape[1]
+        if physical_units:
+            t = self._RateMapsTimes(rate_maps, num_frames)
+            xlabel = 't [s]' if xlabel is None else xlabel
+        else:
+            t = np.arange(num_frames)
+            xlabel = 'frame' if xlabel is None else xlabel
+        if labels is None:
+            labels = ['({0}, {1})'.format(*loc) for loc in px_locs]
+        return self.Curves(t, traces, labels=labels, errors=err, style=style, xlabel=xlabel,
+                           ylabel=name if ylabel is None else ylabel, title=title, ax=ax, save_path=save_path, dpi=dpi,
+                           **plot_kw)
+
+    def RatioMap(self, ratio_maps, lag, frame=0, physical_units=False, length_units=None, cmap=None, vmin=None,
+                 vmax=None, colorbar=True, colorbar_label=None, title=None, ax=None, save_path=None, dpi=None, **imshow_kw):
+        """Shows one frame of the maps computed by RatioMaps, for one time delay
+
+        Parameters
+        ----------
+        ratio_maps :     RatioMaps (maps already computed)
+        lag :            time delay, in images (one of the lags of the ratio maps)
+        frame :          index of the frame (time) in the maps
+        physical_units : if True, axes in physical units (px_size of the maps), otherwise in pixels of the maps
+        length_units :   None or str, units of px_size, for the axis labels
+        cmap, vmin, vmax, colorbar : colour scale, as in Image()
+        colorbar_label : None (according to the output of RatioMaps: mean square displacement with q_values,
+                         logarithm of the ratio, or ratio) or str
+        title :          None (no title) or str
+        ax :             None (new figure) or Axes to draw on
+        save_path, dpi : save the figure, with this resolution
+        imshow_kw :      other arguments of matplotlib.pyplot.imshow()
+
+        Returns
+        -------
+        fig, ax
+        """
+        stack = ratio_maps.GetMaps()
+        lags = list(stack.IdxList)
+        if lag not in lags:
+            raise ValueError('No ratio map for lag {0}: available lags are {1}'.format(lag, lags))
+        img = np.asarray(stack.GetImage(frame, MI_idx=lags.index(lag)), dtype=float)
+        if colorbar_label is None:
+            if not ratio_maps.log:
+                colorbar_label = r'$c_{{I,2}}/c_{{I,1}}$ ($\tau$={0})'.format(lag)
+            elif ratio_maps.q_values is None:
+                colorbar_label = r'$\ln(c_{{I,2}}/c_{{I,1}})$ ($\tau$={0})'.format(lag)
+            else:
+                colorbar_label = r'MSD ($\tau$={0})'.format(lag)
+        extent, xlabel, ylabel = self._MapExtent(img, stack.GetPixelSize(), physical_units, length_units)
+        return self.Image(img, extent=extent, cmap=cmap, vmin=vmin, vmax=vmax, colorbar=colorbar,
+                          colorbar_label=colorbar_label, xlabel=xlabel, ylabel=ylabel, title=title,
+                          ax=ax, save_path=save_path, dpi=dpi, **imshow_kw)
 
     # ------------------------------------------------------------------
     # ROIproc, SALS

@@ -11,11 +11,13 @@ import pytest
 
 import DSH
 from DSH import CorrMaps as CM
+from DSH import DecayRates as DR
 from DSH import DLSfuncs
 from DSH import ImgFilters as IF
 from DSH import Kernel as K
 from DSH import MIstack as MIs
 from DSH import Plotter
+from DSH import RateMaps as RM
 from DSH import ROIproc as RP
 from DSH import SALS
 
@@ -297,6 +299,100 @@ def test_corr_timetrace(corr_maps, plotter):
     np.testing.assert_allclose(ax.lines[1].get_ydata(), [maps[l][2, 10, 12] for l in [1, 2, 3]])
     fig, ax = plotter.CorrTimetrace(cm, (10, 12), lags=[2], physical_units=False)
     assert len(ax.lines) == 4 and ax.get_xlabel() == r'$\tau$ [images]'
+
+
+# ---------------------------------------------------------------- DecayRates, RateMaps, RatioMaps
+
+def test_corr_models(plotter):
+    fig, ax = plotter.CorrModels(['parabolic', ('strexp', {'beta': 0.6, 'd0': 0.9})], q=2.0)
+    assert len(ax.lines) == 2 and ax.get_legend() is not None
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == ['parabolic', 'strexp, beta=0.6, d0=0.9']
+    x = ax.lines[1].get_xdata()
+    assert x[0] == 0 and x[-1] == pytest.approx(5.0)  # q*D up to 10
+    np.testing.assert_allclose(ax.lines[1].get_ydata(), 0.9 * np.exp(-(2.0 * x) ** 0.6))
+    fig, ax = plotter.CorrModels(DR.CorrModel('affine'), displ=np.linspace(0, 3, 7))
+    assert len(ax.lines) == 1 and ax.get_legend() is None
+    with pytest.raises(ValueError, match='Unknown correlation model'):
+        plotter.CorrModels('gauss')
+
+
+def test_rate_fit(plotter):
+    gamma = np.full(40, 0.5)
+    gamma[15:25] = 1.0
+    lags = np.array([1, 2, 3, 5, 8])
+    corr = DR.corr_from_rate(gamma, lags, dt=0.5, corr_model='strexp')
+    res = DR.rate_timetrace(corr, lags, dt=0.5, corr_model='strexp', full_output=True)
+    fig, axes = plotter.RateFit(res, dt=0.5, reference=gamma, reference_label='true')
+    assert len(axes) == 2
+    np.testing.assert_allclose(axes[0].lines[0].get_ydata(), gamma)
+    fit_line = axes[0].containers[0].lines[0]  # with error bars
+    np.testing.assert_allclose(fit_line.get_xdata(), np.arange(40) * 0.5)
+    np.testing.assert_allclose(fit_line.get_ydata(), res['rate'])
+    np.testing.assert_array_equal(axes[1].images[0].get_array(), res['mask'].astype(float))
+    labels = [t.get_text() for t in axes[1].get_yticklabels()]
+    assert labels[0] == '{0:+.3g}'.format(-8 * 0.5) and labels[-1] == '{0:+.3g}'.format(8 * 0.5)
+    fig, axes = plotter.RateFit(res, times=np.arange(40) + 100.0, errors=False)
+    assert not axes[0].containers and axes[0].lines[0].get_xdata()[0] == 100.0
+    multi = DR.rate_timetrace(np.stack([corr, corr]), lags, dt=0.5, corr_model='strexp', full_output=True)
+    with pytest.raises(ValueError, match='one timetrace'):
+        plotter.RateFit(multi)
+
+
+@pytest.fixture
+def rate_maps(tmp_path, model_corrmaps):
+    """RateMaps of maps 2 images apart (fps 10 images/s), with a rate increasing along the columns"""
+    shape = (6, 8)
+    rate = 0.2 + 0.05 * np.arange(shape[1])[None, :] * np.ones(shape)
+    cm = model_corrmaps(lambda lag: DR.g2m1_strexp(rate * lag / 10.0, 1.0, beta=1.0), shape, lags=(2, 4, 6),
+                        n_img=12, img_step=2)
+    rm = RM.RateMaps(cm, corr_model='strexp', t_range=[1, 5, 1])
+    rm.Compute()
+    return rm, rate
+
+
+def test_rate_map(rate_maps, plotter):
+    rm, rate = rate_maps
+    fig, ax = plotter.RateMap(rm, frame=1)
+    np.testing.assert_allclose(ax.images[0].get_array(), rate, rtol=1e-4)
+    fig, ax = plotter.RateMap(rm, frame=0, name='rss', physical_units=True, length_units='um', colorbar_label='RSS')
+    assert ax.get_xlabel() == 'x [um]'
+    with pytest.raises(ValueError, match='No maps called'):
+        plotter.RateMap(rm, name='beta')
+
+
+def test_rate_timetrace(rate_maps, plotter):
+    rm, rate = rate_maps
+    fig, ax = plotter.RateTimetrace(rm, [(2, 3), (4, 7)], errors=True)
+    assert len(ax.containers) == 2
+    # frames 1..4 of maps 2 images apart, at 10 images/s
+    np.testing.assert_allclose(ax.containers[0].lines[0].get_xdata(), np.array([2, 4, 6, 8]) / 10.0)
+    np.testing.assert_allclose(ax.containers[1].lines[0].get_ydata(), rate[4, 7], rtol=1e-4)
+    fig, ax = plotter.RateTimetrace(rm, (2, 3), physical_units=False, style='lines')
+    np.testing.assert_allclose(ax.lines[0].get_xdata(), np.arange(4))
+    assert ax.get_xlabel() == 'frame' and ax.get_ylabel() == 'rate'
+
+
+def test_ratio_map(tmp_path, plotter):
+    from DSH import MIfile as MI
+    from DSH import RatioMaps as RaM
+    maps = {}
+    for name, q in [('c1', 1.0), ('c2', 2.0)]:
+        img = MI.MIfile(None, {'hdr_len': 0, 'shape': [4, 6, 8], 'px_format': 'f', 'fps': 2.0, 'px_size': 0.5})
+        ker = K.Kernel()
+        ker.Initialize((3, 3), 'Gauss', {'sigma': 1.0}, padding=True)
+        cm = CM.CorrMaps(img, str(tmp_path / name), [1], ker)
+        cm.ExportConfiguration()
+        MI.MIfile(os.path.join(str(tmp_path / name), 'CorrMap_d0001.dat'), cm.outMetaData).WriteData(
+            np.full((4, 6, 8), np.exp(-q ** 2 * 0.3 / 3), dtype=np.float32))
+        maps[name] = cm
+    ratio = RaM.RatioMaps(maps['c1'], maps['c2'], str(tmp_path / 'ratio'), q_values=[1.0, 2.0])
+    ratio.Compute()
+    fig, ax = plotter.RatioMap(ratio, 1, frame=2, physical_units=True)
+    np.testing.assert_allclose(ax.images[0].get_array(), 0.3, rtol=1e-4)
+    np.testing.assert_allclose(ax.images[0].get_extent()[1], (8 - 0.5) * 0.5)
+    with pytest.raises(ValueError, match='available lags'):
+        plotter.RatioMap(ratio, 2)
+    ratio.CloseMaps()
 
 
 # ---------------------------------------------------------------- ROIproc, SALS
