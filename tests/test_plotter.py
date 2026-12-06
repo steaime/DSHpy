@@ -438,8 +438,7 @@ def test_dls_figures(tmp_path, plotter):
 _MODULES = sorted(f for f in os.listdir(os.path.dirname(DSH.__file__)) if f.endswith('.py') and f != 'Plotter.py')
 
 
-@pytest.mark.parametrize('module', [pytest.param(m, marks=pytest.mark.xfail(reason='plotting of CorrDecay not moved to Plotter yet'))
-                                    if m == 'CorrDecay.py' else m for m in _MODULES])
+@pytest.mark.parametrize('module', _MODULES)
 def test_only_plotter_imports_matplotlib(module):
     with open(os.path.join(os.path.dirname(DSH.__file__), module), encoding='utf-8') as f:
         code = f.read()
