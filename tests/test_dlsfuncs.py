@@ -26,7 +26,7 @@ def test_merge_results_skips_file_with_wrong_length(tmp_path, caplog):
     _write_alv(tmp_path / '0001_0001.ASC', tau, g, 1.02 * g)
     _write_alv(tmp_path / '0001_0002.ASC', tau[:30], g[:30], g[:30])  # truncated
     with caplog.at_level(logging.WARNING, logger='DSH'):
-        res = DLSfuncs.merge_results(str(tmp_path), plot=False)
+        res = DLSfuncs.merge_results(str(tmp_path))
     assert 'corrupted' in caplog.text and '0001_0002.ASC' in caplog.text
     # only the first file is averaged (both channels)
     np.testing.assert_allclose(res['avg_corr'][0][:len(tau)], 1.01 * g, rtol=1e-5)
@@ -35,17 +35,17 @@ def test_merge_results_skips_file_with_wrong_length(tmp_path, caplog):
     assert res['q'][0] == pytest.approx(4 * np.pi * 1.332 / 0.6328 * np.sin(np.pi / 4))  # 1/um
 
 
-def test_merge_results_saves_figure_in_out_folder(tmp_path):
-    """With out_folder, the figure is saved there and not in the folder of the input files."""
-    import matplotlib.pyplot as plt
-    plt.switch_backend('Agg')  # no window
-    tau =np.logspace(-3, 2, 40)  # ms
+def test_dlsfuncs_do_not_plot(tmp_path):
+    """Plotting moved to Plotter (DLSRawData, DLSCorrelations, DLSDistribution): DLSfuncs only computes"""
+    import inspect
+    assert 'plot' not in inspect.signature(DLSfuncs.read_file).parameters
+    assert 'plot' not in inspect.signature(DLSfuncs.pseudo_contin).parameters
+    assert not {'plot', 'out_folder'} & set(inspect.signature(DLSfuncs.merge_results).parameters)
+    tau = np.logspace(-3, 2, 40)  # ms
     g = 0.8 * np.exp(-tau / 1.0)
-    data_dir, out_dir = tmp_path / 'data', tmp_path / 'out'
-    data_dir.mkdir()
-    out_dir.mkdir()
-    _write_alv(data_dir / '0001_0001.ASC', tau, g, g)
-    DLSfuncs.merge_results(str(data_dir), plot=True, out_folder=str(out_dir))
-    plt.close('all')
-    assert (out_dir / 'CorrFunctions_exp.png').is_file()
-    assert not (data_dir / 'CorrFunctions_exp.png').exists()
+    _write_alv(tmp_path / '0001_0001.ASC', tau, g, g)
+    res = DLSfuncs.read_file(str(tmp_path / '0001_0001.ASC'))
+    assert 'plot' not in res
+    np.testing.assert_allclose(res['corr'][:len(tau), 1], g, rtol=1e-5)
+    DLSfuncs.merge_results(str(tmp_path))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['0001_0001.ASC']  # no figure saved
