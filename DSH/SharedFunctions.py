@@ -1,5 +1,7 @@
 import os
 import re
+import time
+import contextlib
 import bisect
 import inspect
 import logging
@@ -558,6 +560,73 @@ def TimeStr(fmt="%H:%M:%S"):
 
 def NowToStr(fmt="%m/%d/%Y, %H:%M:%S"):
     return datetime.datetime.now().strftime(fmt)
+
+# Name of the log of the analysis steps run in an output folder (see LogAnalysisStep)
+ANALYSIS_LOG_FNAME = 'analysis_log.txt'
+
+def _LogValueStr(value, max_items=8):
+    """Short string for a parameter value in the analysis log: long lists are abbreviated"""
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)) and len(value) > max_items:
+        return '[{0}, {1}, {2}, ..., {3}] ({4} values)'.format(value[0], value[1], value[2], value[-1], len(value))
+    return str(value)
+
+def WriteAnalysisLog(folder, step, status, message=''):
+    """Appends one line to the analysis log (analysis_log.txt) of a folder, which is created if needed
+
+    Parameters
+    ----------
+    folder : output folder of the analysis
+    step : name of the analysis step (e.g. 'CorrMaps.Compute')
+    status : 'started', 'completed', 'failed', 'note', ...
+    message : text written after the status
+    """
+    CheckCreateFolder(folder)
+    line = '{0}  {1:<28s} {2:<10s} {3}'.format(NowToStr('%Y-%m-%d %H:%M:%S'), str(step), str(status), str(message)).rstrip()
+    with open(os.path.join(folder, ANALYSIS_LOG_FNAME), 'a', encoding='utf-8') as fh:
+        fh.write(line + '\n')
+
+class _AnalysisStep():
+    """Analysis step being logged by LogAnalysisStep"""
+    def __init__(self, folder, step):
+        self.folder = folder
+        self.step = step
+        self.start_time = None
+    def Note(self, message):
+        """Writes a line about this step in the analysis log"""
+        WriteAnalysisLog(self.folder, self.step, 'note', message)
+    def Elapsed(self):
+        """Seconds since the step started"""
+        return time.time() - self.start_time
+
+@contextlib.contextmanager
+def LogAnalysisStep(folder, step, params=None):
+    """Logs an analysis step in the analysis log of its output folder (analysis_log.txt), with its run time
+
+    Writes one line when the step starts (with params), one when it ends (with the run time) or fails
+    (with the error, which is raised again). Lines are appended: the file keeps the history of the folder.
+
+        with sf.LogAnalysisStep(out_folder, 'RateMaps.Compute', {'corr_model': 'strexp'}) as log_step:
+            ...
+            log_step.Note('pixel block 1 of 8: 10.2 s')
+
+    Parameters
+    ----------
+    folder : output folder of the analysis (created if needed)
+    step : name of the step, e.g. 'CorrMaps.Compute'
+    params : None, or dict of the main parameters of the step, written on the first line
+    """
+    log_step = _AnalysisStep(folder, step)
+    params_str = '' if params is None else ', '.join('{0}={1}'.format(k, _LogValueStr(v)) for k, v in params.items())
+    WriteAnalysisLog(folder, step, 'started', params_str)
+    log_step.start_time = time.time()
+    try:
+        yield log_step
+    except BaseException as err:
+        WriteAnalysisLog(folder, step, 'failed', 'after {0:.1f} s: {1}: {2}'.format(log_step.Elapsed(), type(err).__name__, err))
+        raise
+    WriteAnalysisLog(folder, step, 'completed', '{0:.1f} s'.format(log_step.Elapsed()))
 
 def MoveListElement(lst, old_idx, new_idx):
     if (new_idx < 0):
