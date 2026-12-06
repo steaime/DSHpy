@@ -123,6 +123,149 @@ def test_roi_average_product_uint8(write_mifile, rng, no_buffer):
         np.testing.assert_allclose(cross[1, r], np.mean(d[1][masks[r]] * d[2][masks[r]]))
 
 
+def _roi_test_masks(shape):
+    """Annuli (overlapping), a half annulus, a full rectangle, an empty ROI and a ROI containing all others"""
+    yy, xx = np.indices(shape)
+    r = np.hypot(yy - shape[0] / 2, xx - shape[1] / 2)
+    masks = np.zeros((6,) + shape, dtype=np.int8)
+    masks[0] = (r >= 3) & (r < 8)
+    masks[1] = (r >= 6) & (r < 12)
+    masks[2] = (r >= 12) & (r < 16) & (xx > shape[1] / 2)
+    masks[3, 3:9, 4:12] = 1
+    masks[5] = r < 18
+    return masks
+
+
+def _old_roi_average_product(rp, imgs, stack1, stack2=None):
+    """ROI averages as ROIproc.ROIaverageProduct() used to compute them (ROIAverage on bounding boxes)"""
+    if stack2 is None:
+        cur_stack = imgs[stack1]
+    else:
+        cur_stack = np.multiply(imgs[stack1], imgs[stack2], dtype=np.float64)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        return RP.ROIAverage(cur_stack, rp.ROI_masks_crop, boolMask=True, norm=rp.ROI_maskSizes,
+                             BoundingBoxes=rp.ROIboundingBoxes)[0]
+
+
+@pytest.mark.parametrize('dtype, px_format', [(np.uint8, 'B'), (np.float32, 'f')])
+@pytest.mark.parametrize('margin', [0, 2])
+@pytest.mark.filterwarnings('ignore::DSH.SharedFunctions.IntegerOverflowWarning')
+def test_roi_average_product_sparse_matches_roiaverage(write_mifile, rng, dtype, px_format, margin):
+    """ROI averages from the sparse weights equal those of ROIAverage on the bounding boxes (overlapping and empty
+    ROIs, crop margin), buffered or not, for single images (repeated, unordered), squares, pairs separated by a delay,
+    a repeated reference image and arbitrary pairs"""
+    shape = (40, 44)
+    data = (rng.random((12,) + shape) * 200).astype(dtype)
+    rp = RP.ROIproc(write_mifile(data, px_format=px_format), _roi_test_masks(shape), ROImetadata={'box_margin': margin})
+    assert rp.ROIweights.shape == (6, int(np.prod(rp.GetCroppedShape())))
+    np.testing.assert_allclose(np.asarray(rp.ROIweights.sum(axis=1)).ravel(), [1, 1, 1, 1, 0, 1])
+    imgs = rp.ReadMI()
+    n = 12
+    cases = [(np.arange(n), None), ([3, 3, 0, 7, 3], None), (np.arange(n), np.arange(n)),
+             (np.arange(n)[:-4], np.arange(n)[4:]), (np.arange(0, n, 3)[:-1], np.arange(0, n, 3)[1:]),
+             ([5] * 8, list(range(4, 12))), ([2, 9, 0, 4], [7, 1, 0, 11])]
+    for stack1, stack2 in cases:
+        exp = _old_roi_average_product(rp, imgs, stack1, stack2)
+        for no_buffer in [False, True]:
+            res = rp.ROIaverageProduct(stack1, stack2, no_buffer=no_buffer, imgs=None if no_buffer else imgs)
+            assert res.shape == (len(stack1), 6)
+            np.testing.assert_allclose(res, exp, rtol=1e-12)
+            assert np.all(np.isnan(res[:, 4]))   # empty ROI
+    # crop margin changed afterwards: weights follow the new crop
+    rp.UpdateBBmargin(margin + 1)
+    imgs = rp.ReadMI()
+    np.testing.assert_allclose(rp.ROIaverageProduct([1, 2], [3, 4]), _old_roi_average_product(rp, imgs, [1, 2], [3, 4]), rtol=1e-12)
+    with pytest.raises(ValueError, match='cropped'):
+        rp.ROIaverageProduct([0], imgs=data)
+
+
+def test_roi_average_product_nans(write_mifile, rng):
+    """A NaN pixel in a ROI gives a NaN average for that ROI only (also for overlapping ROIs); a NaN pixel out of
+    a ROI, even within its bounding box, does not affect its average"""
+    shape = (40, 44)
+    data = rng.random((4,) + shape).astype(np.float32)
+    masks = _roi_test_masks(shape)
+    yy, xx = np.indices(shape)
+    in_0_and_5 = np.argwhere(masks[0] & ~masks[1] & masks[5])[0]
+    data[1][tuple(in_0_and_5)] = np.nan
+    data[2, 20, 22] = np.nan          # image center: in the bounding box of the annuli, but in ROI 5 only
+    rp = RP.ROIproc(write_mifile(data), masks)
+    for no_buffer in [False, True]:
+        res = rp.ROIaverageProduct([0, 1, 2, 3], no_buffer=no_buffer)
+        sq = rp.ROIaverageProduct([0, 1, 2, 3], [1, 1, 3, 3], no_buffer=no_buffer)
+        for ridx in [0, 1, 2, 3, 5]:
+            m = masks[ridx] > 0
+            for i in range(4):
+                nan_expected = np.isnan(data[i][m]).any()
+                assert np.isnan(res[i, ridx]) == nan_expected
+                if not nan_expected:
+                    np.testing.assert_allclose(res[i, ridx], np.mean(data[i][m].astype(float)), rtol=1e-12)
+        assert np.all(np.isnan(sq[:2, [0, 5]])) and not np.any(np.isnan(sq[:2, [1, 2, 3]]))
+        assert np.isnan(sq[2, 5]) and not np.any(np.isnan(sq[2, [0, 1, 2, 3]]))
+
+
+# g2-1 of the empty ROI (all NaN)
+@pytest.mark.filterwarnings('ignore:Mean of empty slice:RuntimeWarning')
+@pytest.mark.filterwarnings('ignore:Degrees of freedom:RuntimeWarning')
+def test_dls_matches_numpy(tmp_path, write_mifile, rng):
+    """doDLS() correlations (cI files) equal those computed with numpy from the images and the masks, with all or a subset
+    of reference times, buffered or not, with overlapping and empty ROIs; the analysis steps are logged in analysis_log.txt"""
+    shape = (40, 44)
+    data = (rng.random((15,) + shape) * 4 + 1).astype(np.float32)
+    masks = _roi_test_masks(shape)
+    proc = RP.ROIproc(write_mifile(data), masks)
+    lags = [1, 2, 5]
+    avg = np.array([[np.mean(img[m > 0].astype(float)) if m.any() else np.nan for m in masks] for img in data])
+    def prod_avg(i, j):
+        return np.array([np.mean(data[i][m > 0].astype(float) * data[j][m > 0]) if m.any() else np.nan for m in masks])
+    d0 = np.array([prod_avg(i, i) / avg[i] ** 2 - 1 for i in range(15)])
+    for tag, kwargs in [('all', dict()), ('nobuf', dict(no_buffer=True)), ('ref', dict(reftimes=[0, 4, 9, 13]))]:
+        out = tmp_path / tag
+        with np.errstate(invalid='ignore'):
+            proc.doDLS(str(out), lagtimes=lags, **kwargs)
+        reftimes = kwargs.get('reftimes', range(15))
+        for ridx in [0, 1, 2, 3, 5]:
+            cI = np.loadtxt(out / 'cI_ROI{0:03d}_e00.dat'.format(ridx), ndmin=2)
+            np.testing.assert_array_equal(cI[:, 0], reftimes)
+            if tag != 'ref':
+                np.testing.assert_allclose(cI[:, 2], d0[list(reftimes), ridx], rtol=1e-10)
+            for li, lag in enumerate(lags):
+                for k, t in enumerate(reftimes):
+                    if t + lag < 15:
+                        exp = (prod_avg(t, t + lag)[ridx] / (avg[t, ridx] * avg[t + lag, ridx]) - 1) / (0.5 * (d0[t, ridx] + d0[t + lag, ridx]))
+                        assert cI[k, 3 + li] == pytest.approx(exp, rel=1e-9, abs=1e-12)
+                    else:
+                        assert np.isnan(cI[k, 3 + li])
+        assert np.all(np.isnan(np.loadtxt(out / 'cI_ROI004_e00.dat', ndmin=2)[:, 2:]))
+        steps = [line.split()[2:4] for line in (out / sf.ANALYSIS_LOG_FNAME).read_text(encoding='utf-8').splitlines()]
+        assert steps == [['ROIproc.doDLS', 'started'], ['ROIproc.doSLS', 'started'], ['ROIproc.doSLS', 'completed'],
+                         ['ROIproc.AverageG2M1', 'started'], ['ROIproc.AverageG2M1', 'completed'], ['ROIproc.doDLS', 'completed']]
+        assert (out / proc.out_names['DLS_log']).is_file()
+
+
+def test_average_g2m1_multi_all_files(tmp_path, monkeypatch):
+    """Regression: AverageG2M1_multi() skipped the last len(cI_file_list) % num_threads files"""
+    calls = []
+
+    class _SyncProcess():
+        """Runs the target when started, in this process"""
+        def __init__(self, target, args):
+            self.target, self.args = target, args
+        def start(self):
+            calls.append(self.args[0])
+            self.target(*self.args)
+        def join(self):
+            pass
+
+    monkeypatch.setattr(RP, 'Process', _SyncProcess)
+    corr = np.full((2, 6), 0.5)
+    files = [_write_cI(tmp_path / 'cI_ROI{0:03d}_e00.dat'.format(i), corr, [1, 2], np.arange(6.0)) for i in range(5)]
+    RP.AverageG2M1_multi(files, num_threads=2)
+    assert calls == files
+    for i in range(5):
+        assert (tmp_path / 'g2m1_ROI{0:03d}_e00.dat'.format(i)).is_file()
+
+
 def test_image_times_from_fps(write_mifile, rng):
     """Regression: without image times, ROIproc computed them as np.arange(0, N/fps, 1/fps),
     which rounding makes one element too long for some N and fps (11 times for 10 images at 3 fps)."""
@@ -149,6 +292,10 @@ def test_sals_dls_correlated_speckle(tmp_path, write_mifile, rng):
     config = Config.Config(str(out / 'SALSconfig.ini'))
     assert config.Get('General', 'generated_by') == 'SALS.doDLS'
     assert config.Get('SALS', 'ctrPos', None, float) == [20, 16]
+    # analysis steps logged with the name of the class
+    log = (out / sf.ANALYSIS_LOG_FNAME).read_text(encoding='utf-8')
+    for step in ['SALS.doDLS', 'SALS.doSLS', 'SALS.AverageG2M1']:
+        assert step in log
 
 
 def test_subpixel_peak_paraboloid():
