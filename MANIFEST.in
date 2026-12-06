@@ -1,6 +1,6 @@
 include README.md
 include LICENSE
-include CHANGELOG.md CITATION.cff
+include CHANGELOG.md CITATION.cff ROADMAP.md
 include DSH/config/*.ini
 # Test suite and its sample data (sdist only: the wheel only gets the package-data of pyproject.toml)
 include pytest.ini
