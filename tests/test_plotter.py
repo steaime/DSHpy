@@ -197,7 +197,7 @@ def test_image_grid(plotter):
     assert len(axes) == 6 and not axes[5].get_visible() and axes[4].get_title() == 'e'
     assert [len(a.child_axes) for a in axes] == [1] * 5 + [0]  # one colorbar per image
     fig, axes = plotter.ImageGrid(np.stack(images[:2]), same_scale=True)
-    assert len(fig.axes) == 3 and len(axes[0].child_axes) == 0  # one colorbar for both images
+    assert [len(a.child_axes) for a in axes] == [0, 1]  # one colorbar for both images, next to the last one
     assert axes[0].images[0].get_clim() == axes[1].images[0].get_clim()
     fig, axes = plotter.Figure(1, 2)
     fig2, axes2 = plotter.ImageGrid(images[:2], ax=axes)
@@ -210,9 +210,17 @@ def test_curves(plotter):
     fig, ax = plotter.Curves(x, ys, labels=['a', 'b'], errors=0.1 * np.ones_like(ys), style='both',
                              xlabel='x', ylabel='y', title='t', xlim=[-2, 4])
     assert ax.get_legend() is not None and ax.get_xlim() == (-2, 4)
-    # logarithmic axes: points <= 0 are dropped
+    # logarithmic axes: points <= 0 are not drawn (NaN, lines are interrupted)
     fig, ax = plotter.Curves(x, x**2, xscale='log', yscale='log', style='lines')
-    assert ax.get_xscale() == 'log' and np.all(ax.lines[0].get_xdata() > 0)
+    xdata = np.asarray(ax.lines[0].get_xdata(), dtype=float)
+    assert ax.get_xscale() == 'log' and len(xdata) == len(x)
+    np.testing.assert_array_equal(np.isnan(xdata), x <= 0)
+    # less than one decade: minor ticks labelled only at 2 and 5 times powers of 10
+    fig, ax = plotter.Curves([12, 20, 50, 90], [1, 2, 3, 4], xscale='log')
+    fig.canvas.draw()
+    minor_labels = [t.get_text() for t in ax.xaxis.get_minorticklabels() if t.get_text() != '']
+    assert isinstance(ax.xaxis.get_minor_formatter(), Plotter._LogMinorFormatter)
+    assert len(minor_labels) == 2  # 2e1 and 5e1 (not 3e1, 4e1, 6e1)
     # one x per curve, curves of different length, no labels: no legend
     fig, ax = plotter.Curves([[1, 2, 3], [1, 2]], [[1, 2, 3], [2, 1]])
     assert len(ax.lines) == 2 and ax.get_legend() is None

@@ -83,6 +83,7 @@ from matplotlib import font_manager
 from matplotlib import patheffects
 from matplotlib import ticker
 from matplotlib.axes import Axes
+from matplotlib.lines import Line2D
 
 from DSH import DLSfuncs
 
@@ -224,6 +225,15 @@ def _AxesList(axes):
     if isinstance(axes, Axes):
         return [axes]
     return [a for a in np.ravel(axes) if isinstance(a, Axes)]
+
+
+class _LogMinorFormatter(ticker.LogFormatterSciNotation):
+    """Labels of minor ticks on logarithmic axes. When the axis spans less than one decade, matplotlib labels
+    the minor ticks 2, 3, 4 and 6 times a power of 10, which overlap with large fonts: here only 2 and 5"""
+    def set_locs(self, locs=None):
+        super().set_locs(locs)
+        if self._sublabels is not None and 1 < len(self._sublabels) < self._base:
+            self._sublabels = {1, 2, 5}
 
 
 def _OpenSource(source):
@@ -527,6 +537,8 @@ class Plotter():
         for axis, scale in [(ax.xaxis, ax.get_xscale()), (ax.yaxis, ax.get_yscale())]:
             if scale == 'linear':
                 axis.set_minor_locator(ticker.AutoMinorLocator(self._minor_ticks + 1) if self._minor_ticks > 0 else ticker.NullLocator())
+            elif scale == 'log':
+                axis.set_minor_formatter(_LogMinorFormatter(10.0, labelOnlyBase=False))
         defaults = matplotlib.rcParamsDefault
         def _get(key):
             return rc.get(key, defaults.get(key, True))
@@ -584,27 +596,26 @@ class Plotter():
 
     def _PlotSeries(self, ax, x, y, idx, style='markers', err=None, label=None, xscale='linear', yscale='linear', **kw):
         """Plots one data series (with error bars if err is not None) in the style of the idx-th series.
-        Points that cannot be shown on logarithmic axes (<= 0) are dropped
+        Points that cannot be shown on logarithmic axes (<= 0) are replaced by NaN: lines are interrupted there
 
         Returns
         -------
         the matplotlib artist (Line2D, or ErrorbarContainer)
         """
-        x, y = np.asarray(x, dtype=float).ravel(), np.asarray(y, dtype=float).ravel()
+        x, y = np.array(x, dtype=float).ravel(), np.array(y, dtype=float).ravel()
         if len(x) != len(y):
             raise ValueError('x and y have different lengths ({0} and {1})'.format(len(x), len(y)))
-        keep = np.ones(len(x), dtype=bool)
+        hide = np.zeros(len(x), dtype=bool)
         with np.errstate(invalid='ignore'):
             if xscale == 'log':
-                keep &= ~(x <= 0)
+                hide |= x <= 0
             if yscale == 'log':
-                keep &= ~(y <= 0)
+                hide |= y <= 0
+        x[hide], y[hide] = np.nan, np.nan  # not drawn, and lines are interrupted there
         pkw = self._SeriesKw(idx, style, **kw)
         if err is None:
-            return ax.plot(x[keep], y[keep], label=label, **pkw)[0]
-        err = np.asarray(err, dtype=float)
-        err = err[..., keep] if err.ndim > 0 else err
-        return ax.errorbar(x[keep], y[keep], yerr=err, label=label, **pkw)
+            return ax.plot(x, y, label=label, **pkw)[0]
+        return ax.errorbar(x, y, yerr=np.asarray(err, dtype=float), label=label, **pkw)
 
     def _DrawImage(self, fig, ax, data, extent=None, cmap=None, vmin=None, vmax=None, colorbar=True,
                    colorbar_label=None, **imshow_kw):
@@ -712,7 +723,7 @@ class Plotter():
         cmap :       None (colormap of the style) or name of a matplotlib colormap
         vmin, vmax : None or limits of the colour scale (same for all images)
         same_scale : if True, all images share the same colour scale (range of all images, unless vmin, vmax
-                     are given) and one colorbar. Otherwise each image has its own colorbar
+                     are given) and one colorbar, next to the last image. Otherwise each image has its own colorbar
         colorbar :   if True, show colorbars
         colorbar_label : label of the colorbar(s)
         extent :     None or [x_left, x_right, y_bottom, y_top], same for all images
@@ -748,9 +759,7 @@ class Plotter():
             for extra_ax in ax_list[num_img:]:
                 extra_ax.set_visible(False)
             if colorbar and same_scale:
-                cbar = fig.colorbar(im, ax=ax_list[:num_img])
-                if colorbar_label is not None:
-                    cbar.set_label(colorbar_label)
+                self._Colorbar(fig, ax_list[num_img - 1], im, colorbar_label)
             self._Finish(fig, ax_list[:num_img], save_path, dpi)
             return fig, axes
 
@@ -1230,20 +1239,31 @@ class Plotter():
         if len(g2m1) + len(g2m1cr) + len(avgdx) + len(avgdy) == 0:
             raise ValueError('No g2m1_, g2m1cr_, avgdx_ or avgdy_ files in ' + str(folder))
         keys = sorted(set(g2m1) | set(g2m1cr) | set(avgdx) | set(avgdy))
+        panels = [[(g2m1, '-', 'same pixels'), (g2m1cr, '--', 'drift corrected')], [(avgdx, '-', 'dx'), (avgdy, '--', 'dy')]]
         with self._Begin(ax, 1, 2) as (fig, axes):
+            labeled = set()  # one legend entry per ROI, on the first panel with its data
             for i, key in enumerate(keys):
                 name = 'ROI {0}'.format(key[0]) if len(set(k[1] for k in keys)) == 1 else 'ROI {0} e{1}'.format(*key)
-                for files, ax_idx, linestyle, suffix in [(g2m1, 0, '-', ''), (g2m1cr, 0, '--', ', drift corr.'),
-                                                         (avgdx, 1, '-', ', dx'), (avgdy, 1, '--', ', dy')]:
-                    if key in files:
-                        tau, val, _, _ = _ReadG2M1File(files[key])
-                        self._PlotSeries(axes[ax_idx], tau[interval_idx], val[interval_idx], i, 'both', label=name + suffix,
-                                         xscale=xscale, linestyle=linestyle)
-            for cur_ax, ylabel in zip(axes, [r'$g_2 - 1$', 'drift [px]']):
+                for ax_idx, panel in enumerate(panels):
+                    for files, linestyle, _ in panel:
+                        if key in files:
+                            tau, val, _, _ = _ReadG2M1File(files[key])
+                            self._PlotSeries(axes[ax_idx], tau[interval_idx], val[interval_idx], i, 'both',
+                                             label=None if key in labeled else name, xscale=xscale, linestyle=linestyle)
+                            labeled.add(key)
+            text_color = self._rc.get('text.color', 'k')
+            for cur_ax, panel, ylabel in zip(axes, panels, [r'$g_2 - 1$', 'drift [px]']):
                 cur_ax.set_xscale(xscale)
                 self._Labels(cur_ax, xlabel, ylabel)
-                if len(cur_ax.lines) > 0 and len(keys) <= 6:
-                    cur_ax.legend(fontsize='small')
+                handles, labels = cur_ax.get_legend_handles_labels()
+                if len(keys) > 8:
+                    handles, labels = [], []
+                for files, linestyle, style_label in panel:  # line styles: which file is which
+                    if len(files) > 0:
+                        handles.append(Line2D([], [], color=text_color, linestyle=linestyle))
+                        labels.append(style_label)
+                if len(handles) > 0:
+                    cur_ax.legend(handles, labels, fontsize='small', ncol=2 if len(handles) > 5 else 1)
             axes[1].axhline(0, color='gray', linewidth=0.5 * self._rc['lines.linewidth'], zorder=0)
             return self._Finish(fig, axes, save_path, dpi)
 
