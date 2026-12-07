@@ -78,6 +78,8 @@ The analysis of decay rates is restructured (`DecayRates`, `RateMaps`, `RatioMap
 - `PostProcFunctions.radialAverage()` and `azimuthalAverage()`: one NaN pixel made every bin NaN; `stddev=True` gave the spread around the mean of the whole image instead of each bin; `radialAverage()` returned `nbins+1` values when pixels were at angle pi; `azimuthalAverage(steps=True)` failed. They are also about 50 times faster.
 - The default configuration file of `dsh-corrmaps` gave the velocity map options as `qValue`, `signedLags`, `consecOnly`, `maxHoles`, `maskOpening`, which were ignored (default values were used): they are now `q_value`, `signed_lags`, ...
 
+- `ROIproc.LoadFromConfig()`, from the filename of a configuration exported by DSH, warned that the root folder of the configuration (`General.folder`, an absolute path) differs from the folder of the configuration file when the filename was a relative path to the same folder.
+
 ## [1.1] - 2026-11-30
 
 First version with a changelog. It also includes the work done since 1.0 (2023-2026), listed here only in short: averaging of g2-1 on arbitrary intervals and in parallel; correlation maps with `save_tRange`; `ROIproc.CalcCorrelation()`; subpixel drift correction; background and exposure time corrections; custom image times; DLS analysis (`DLSfuncs`); coarse-graining of correlation maps and stretched-exponential fits.

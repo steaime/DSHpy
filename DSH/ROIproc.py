@@ -1180,7 +1180,7 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
         if folder_root is None:
             folder_root = config_folder
             logger.warning('ROIproc.LoadFromConfig: root folder inferred from configuration filename: ' + str(folder_root))
-        elif folder_root != config_folder:
+        elif os.path.normcase(os.path.abspath(folder_root)) != os.path.normcase(os.path.abspath(config_folder)):
             logger.warning('ROIproc.LoadFromConfig: root folder from configuration file ({0}) is different from that inferred from configuration filename ({1})'.format(folder_root, config_folder))
     elif (type(ConfigParams) in [dict, collections.OrderedDict]):
         strlog += 'from dictionnary ({0} sections)'.format(len(ConfigParams.keys()))
