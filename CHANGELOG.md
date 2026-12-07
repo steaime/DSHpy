@@ -46,6 +46,8 @@ The analysis of decay rates is restructured (`DecayRates`, `RateMaps`, `RatioMap
 - `CorrMaps.GetConfiguration()` returns the configuration that `ExportConfiguration()` writes.
 - When the optical background has no photodiode data, `ROIproc.doSLS()` (and `SALS.doSLS()`) with `norm_PDdata=True` subtracts it as measured, instead of returning `-inf` (division by zero).
 - The sample files of the test suite moved from `DSH/test` to `tests/data`.
+- `ImgFilters.RemoveEnvelopeMI()` logs the input filename, and saves it in the metadata (`source_file`), as given (like `envelope_file`), not as an absolute path.
+- Executed tutorials show no local paths: warnings are shown without the file and line that issued them, and tutorials 4, 5 and 6 show the absolute paths of exported configurations relative to the `tutorials` folder.
 
 ### Removed
 - `CorrDecay` (and its functions exposed by `PostProcFunctions`): the same analysis is done by `CorrMaps.CoarseGrain()` and `RateMaps(corr_maps, corr_model='strexp', params={'beta': {'mode': 'pixel'}})` (`DecayRates.strexp_mean_time()` gives the mean relaxation time).

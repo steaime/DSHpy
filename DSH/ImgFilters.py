@@ -844,9 +844,9 @@ def RemoveEnvelopeMI(MIin, out_filename, sigma, avg_halfwidth=0, avg_sigma=None,
     """
     if mode not in _valid_modes:
         raise ValueError('ImgFilters.RemoveEnvelopeMI: mode "{0}" not recognized. Available modes: {1}'.format(mode, _valid_modes))
-    in_filename = MIin.GetFilename(absPath=True)
+    in_filename = MIin.GetFilename()
     in_list = in_filename if isinstance(in_filename, list) else [in_filename]
-    assert os.path.abspath(out_filename) not in in_list, 'Output filename should be different from the input one(s): {0}'.format(in_filename)
+    assert os.path.abspath(out_filename) not in [os.path.abspath(f) for f in in_list], 'Output filename should be different from the input one(s): {0}'.format(in_filename)
     GetImg, img_num, img_shape = _ImageSource(MIin)
     mask = _ValidateMask(mask, img_shape)
     avg_input = [avg_halfwidth, avg_sigma]
