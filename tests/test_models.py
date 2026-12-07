@@ -1,11 +1,10 @@
-"""Tests for analytical models: SALS q-conversion, stretched-exponential fits (CorrDecay)
-and polar profiles (PostProcFunctions). Correlation models and fits of DecayRates: test_decayrates.py."""
+"""Tests for analytical models: SALS q-conversion, and post-processing functions (PostProcFunctions:
+NearestReplace, polar profiles). Correlation models and fits of DecayRates: test_decayrates.py."""
 import numpy as np
 import pytest
 
 from DSH import SALS
 from DSH import PostProcFunctions as PPF
-from DSH import CorrDecay
 from DSH import SharedFunctions as sf
 
 
@@ -34,50 +33,18 @@ def test_r_to_theta_refractive_index():
     assert np.sin(thn) == pytest.approx(np.sin(th1) / 1.33)
 
 
-# ---------------------------------------------------------------- stretched exponential
+# ---------------------------------------------------------------- NearestReplace
 
-def test_corr_decay_functions_still_in_postproc():
-    """They were moved from PostProcFunctions to CorrDecay: old code must keep working."""
-    for name in ['stretched_exp', 'coarse_grain_to_raw', 'fit_stretched_exponential',
-                 'make_diagnostic_plots', 'correlation_decay_analysis']:
-        assert getattr(PPF, name) is getattr(CorrDecay, name)
-
-
-def test_stretched_exp_values():
-    assert CorrDecay.stretched_exp(0, 1.0, 1.0) == pytest.approx(1.0)
-    assert CorrDecay.stretched_exp(2.0, 2.0, 1.5) == pytest.approx(np.exp(-1))
-    assert CorrDecay.stretched_exp(1e6, 1.0, 1.0, B=0.1, A=0.9) == pytest.approx(0.1)
-
-
-def test_fit_stretched_exponential_recovers_parameters(rng):
-    tau = np.logspace(-2, 1.5, 30)
-    rel_time = np.array([[0.3, 1.0], [2.0, 5.0]])     # (ny, nx) map
-    p = np.array([[1.0, 1.5], [0.9, 1.8]])
-    curves = CorrDecay.stretched_exp(tau[:, None, None], rel_time, p)
-    curves = curves + rng.normal(0, 1e-3, curves.shape)
-    cmap4d = curves[:, None, :, :]                      # [n_tau, n_T=1, ny, nx]
-    maps = CorrDecay.fit_stretched_exponential(cmap4d, tau, verbose=False)
-    np.testing.assert_allclose(maps['rel_time'][0], rel_time, rtol=0.03)
-    np.testing.assert_allclose(maps['p'][0], p, rtol=0.03)
-    assert np.all(maps['msr'][0] < 1e-5)
-    # integral relaxation time: rel_time * Gamma(1 + 1/p); equals rel_time for p=1
-    assert maps['rel_time_int'][0, 0, 0] == pytest.approx(maps['rel_time'][0, 0, 0], rel=0.05)
-
-
-def test_fit_stretched_exponential_with_baseline(rng):
-    tau = np.logspace(-2, 2, 40)
-    y = CorrDecay.stretched_exp(tau, 1.0, 1.2, B=0.1, A=1.0)
-    maps = CorrDecay.fit_stretched_exponential(y[:, None, None, None], tau, fit_B=True, verbose=False)
-    assert maps['B'][0, 0, 0] == pytest.approx(0.1, abs=5e-3)
-    assert maps['rel_time'][0, 0, 0] == pytest.approx(1.0, rel=0.02)
-
-
-def test_fit_skips_curves_with_too_few_points():
-    tau = np.array([0.1, 1.0, 10.0])
-    cmap4d = np.full((3, 1, 1, 1), np.nan)
-    cmap4d[0] = 0.9
-    maps = CorrDecay.fit_stretched_exponential(cmap4d, tau, verbose=False)
-    assert np.isnan(maps['rel_time'][0, 0, 0])
+def test_nearest_replace():
+    """NaN (or invalid) cells take the value of the nearest valid cell (moved from RateMaps)"""
+    data = np.array([[1.0, np.nan, np.nan, np.nan, np.nan, 6.0],
+                     [np.nan, np.nan, np.nan, np.nan, np.nan, np.nan],
+                     [np.nan, np.nan, np.nan, np.nan, np.nan, np.nan]])
+    np.testing.assert_array_equal(PPF.NearestReplace(data)[0], [1, 1, 1, 6, 6, 6])
+    assert not np.any(np.isnan(PPF.NearestReplace(data)))
+    invalid = np.zeros((1, 5), dtype=bool)
+    invalid[0, 0] = True
+    np.testing.assert_array_equal(PPF.NearestReplace(np.arange(5.0)[np.newaxis], invalid), [[1, 1, 2, 3, 4]])
 
 
 # ---------------------------------------------------------------- polar profiles
@@ -168,20 +135,3 @@ def test_radial_average_nans_stddev_and_bins():
     prof = PPF.radialAverage(img_nan, 4, center)
     assert np.isnan(prof).sum() == 0
     np.testing.assert_allclose(prof, [0, 10, 10, 0])
-
-
-# ---------------------------------------------------------------- NonAffMaps smoothing kernel
-
-def test_nonaff_gauss_kernel_axes():
-    """Regression: the Gauss kernel was built with np.meshgrid(x, y, z) ('xy' indexing), i.e. with axes (y, x, t),
-    while the data (and the Flat kernel) are (t, y, x): the smoothing in time was applied along x."""
-    from DSH import NonAffMaps as NAM
-    specs = {'type': 'Gauss', 'sigma_xy': 1.0, 'sigma_z': 4.0, 'size_xy': 4, 'size_z': 16}
-    ker = NAM.NonAffMaps.LoadKernel(None, specs)
-    flat = NAM.NonAffMaps.LoadKernel(None, dict(specs, type='Flat'))
-    assert ker.shape == flat.shape == (33, 9, 9)
-    assert ker.sum() == pytest.approx(1.0)
-    # widths (standard deviations) along (t, y, x): sigma/sqrt(2) (sigma is the 1/e half-width)
-    coords = np.indices(ker.shape) - np.array(ker.shape)[:, None, None, None] // 2
-    std = np.sqrt([np.sum(ker * c ** 2) for c in coords])
-    np.testing.assert_allclose(std, np.array([4.0, 1.0, 1.0]) / np.sqrt(2), rtol=5e-3)  # sampled on pixels

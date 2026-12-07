@@ -2,6 +2,7 @@
 analyses run from configuration files."""
 import logging
 import os
+import shutil
 
 import numpy as np
 import pytest
@@ -123,6 +124,150 @@ def test_roi_average_product_uint8(write_mifile, rng, no_buffer):
         np.testing.assert_allclose(cross[1, r], np.mean(d[1][masks[r]] * d[2][masks[r]]))
 
 
+def _roi_test_masks(shape):
+    """Annuli (overlapping), a half annulus, a full rectangle, an empty ROI and a ROI containing all others"""
+    yy, xx = np.indices(shape)
+    r = np.hypot(yy - shape[0] / 2, xx - shape[1] / 2)
+    masks = np.zeros((6,) + shape, dtype=np.int8)
+    masks[0] = (r >= 3) & (r < 8)
+    masks[1] = (r >= 6) & (r < 12)
+    masks[2] = (r >= 12) & (r < 16) & (xx > shape[1] / 2)
+    masks[3, 3:9, 4:12] = 1
+    masks[5] = r < 18
+    return masks
+
+
+def _old_roi_average_product(rp, imgs, stack1, stack2=None):
+    """ROI averages as ROIproc.ROIaverageProduct() used to compute them (ROIAverage on bounding boxes)"""
+    if stack2 is None:
+        cur_stack = imgs[stack1]
+    else:
+        cur_stack = np.multiply(imgs[stack1], imgs[stack2], dtype=np.float64)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        return RP.ROIAverage(cur_stack, rp.ROI_masks_crop, boolMask=True, norm=rp.ROI_maskSizes,
+                             BoundingBoxes=rp.ROIboundingBoxes)[0]
+
+
+@pytest.mark.parametrize('dtype, px_format', [(np.uint8, 'B'), (np.float32, 'f')])
+@pytest.mark.parametrize('margin', [0, 2])
+@pytest.mark.filterwarnings('ignore::DSH.SharedFunctions.IntegerOverflowWarning')
+def test_roi_average_product_sparse_matches_roiaverage(write_mifile, rng, dtype, px_format, margin):
+    """ROI averages from the sparse weights equal those of ROIAverage on the bounding boxes (overlapping and empty
+    ROIs, crop margin), buffered or not, for single images (repeated, unordered), squares, pairs separated by a delay,
+    a repeated reference image and arbitrary pairs"""
+    shape = (40, 44)
+    data = (rng.random((12,) + shape) * 200).astype(dtype)
+    rp = RP.ROIproc(write_mifile(data, px_format=px_format), _roi_test_masks(shape), ROImetadata={'box_margin': margin})
+    assert rp.ROIweights.shape == (6, int(np.prod(rp.GetCroppedShape())))
+    np.testing.assert_allclose(np.asarray(rp.ROIweights.sum(axis=1)).ravel(), [1, 1, 1, 1, 0, 1])
+    imgs = rp.ReadMI()
+    n = 12
+    cases = [(np.arange(n), None), ([3, 3, 0, 7, 3], None), (np.arange(n), np.arange(n)),
+             (np.arange(n)[:-4], np.arange(n)[4:]), (np.arange(0, n, 3)[:-1], np.arange(0, n, 3)[1:]),
+             ([5] * 8, list(range(4, 12))), ([2, 9, 0, 4], [7, 1, 0, 11])]
+    for stack1, stack2 in cases:
+        exp = _old_roi_average_product(rp, imgs, stack1, stack2)
+        for no_buffer in [False, True]:
+            res = rp.ROIaverageProduct(stack1, stack2, no_buffer=no_buffer, imgs=None if no_buffer else imgs)
+            assert res.shape == (len(stack1), 6)
+            np.testing.assert_allclose(res, exp, rtol=1e-12)
+            assert np.all(np.isnan(res[:, 4]))   # empty ROI
+    # crop margin changed afterwards: weights follow the new crop
+    rp.UpdateBBmargin(margin + 1)
+    imgs = rp.ReadMI()
+    np.testing.assert_allclose(rp.ROIaverageProduct([1, 2], [3, 4]), _old_roi_average_product(rp, imgs, [1, 2], [3, 4]), rtol=1e-12)
+    with pytest.raises(ValueError, match='cropped'):
+        rp.ROIaverageProduct([0], imgs=data)
+
+
+def test_roi_average_product_nans(write_mifile, rng):
+    """A NaN pixel in a ROI gives a NaN average for that ROI only (also for overlapping ROIs); a NaN pixel out of
+    a ROI, even within its bounding box, does not affect its average"""
+    shape = (40, 44)
+    data = rng.random((4,) + shape).astype(np.float32)
+    masks = _roi_test_masks(shape)
+    yy, xx = np.indices(shape)
+    in_0_and_5 = np.argwhere(masks[0] & ~masks[1] & masks[5])[0]
+    data[1][tuple(in_0_and_5)] = np.nan
+    data[2, 20, 22] = np.nan          # image center: in the bounding box of the annuli, but in ROI 5 only
+    rp = RP.ROIproc(write_mifile(data), masks)
+    for no_buffer in [False, True]:
+        res = rp.ROIaverageProduct([0, 1, 2, 3], no_buffer=no_buffer)
+        sq = rp.ROIaverageProduct([0, 1, 2, 3], [1, 1, 3, 3], no_buffer=no_buffer)
+        for ridx in [0, 1, 2, 3, 5]:
+            m = masks[ridx] > 0
+            for i in range(4):
+                nan_expected = np.isnan(data[i][m]).any()
+                assert np.isnan(res[i, ridx]) == nan_expected
+                if not nan_expected:
+                    np.testing.assert_allclose(res[i, ridx], np.mean(data[i][m].astype(float)), rtol=1e-12)
+        assert np.all(np.isnan(sq[:2, [0, 5]])) and not np.any(np.isnan(sq[:2, [1, 2, 3]]))
+        assert np.isnan(sq[2, 5]) and not np.any(np.isnan(sq[2, [0, 1, 2, 3]]))
+
+
+# g2-1 of the empty ROI (all NaN)
+@pytest.mark.filterwarnings('ignore:Mean of empty slice:RuntimeWarning')
+@pytest.mark.filterwarnings('ignore:Degrees of freedom:RuntimeWarning')
+def test_dls_matches_numpy(tmp_path, write_mifile, rng):
+    """doDLS() correlations (cI files) equal those computed with numpy from the images and the masks, with all or a subset
+    of reference times, buffered or not, with overlapping and empty ROIs; the analysis steps are logged in analysis_log.txt"""
+    shape = (40, 44)
+    data = (rng.random((15,) + shape) * 4 + 1).astype(np.float32)
+    masks = _roi_test_masks(shape)
+    proc = RP.ROIproc(write_mifile(data), masks)
+    lags = [1, 2, 5]
+    avg = np.array([[np.mean(img[m > 0].astype(float)) if m.any() else np.nan for m in masks] for img in data])
+    def prod_avg(i, j):
+        return np.array([np.mean(data[i][m > 0].astype(float) * data[j][m > 0]) if m.any() else np.nan for m in masks])
+    d0 = np.array([prod_avg(i, i) / avg[i] ** 2 - 1 for i in range(15)])
+    for tag, kwargs in [('all', dict()), ('nobuf', dict(no_buffer=True)), ('ref', dict(reftimes=[0, 4, 9, 13]))]:
+        out = tmp_path / tag
+        with np.errstate(invalid='ignore'):
+            proc.doDLS(str(out), lagtimes=lags, **kwargs)
+        reftimes = kwargs.get('reftimes', range(15))
+        for ridx in [0, 1, 2, 3, 5]:
+            cI = np.loadtxt(out / 'cI_ROI{0:03d}_e00.dat'.format(ridx), ndmin=2)
+            np.testing.assert_array_equal(cI[:, 0], reftimes)
+            # Regression: with a subset of reference times, the d0 column held the contrast of the
+            # images 0, 1, 2, ... instead of that of the reference times
+            np.testing.assert_allclose(cI[:, 2], d0[list(reftimes), ridx], rtol=1e-10)
+            for li, lag in enumerate(lags):
+                for k, t in enumerate(reftimes):
+                    if t + lag < 15:
+                        exp = (prod_avg(t, t + lag)[ridx] / (avg[t, ridx] * avg[t + lag, ridx]) - 1) / (0.5 * (d0[t, ridx] + d0[t + lag, ridx]))
+                        assert cI[k, 3 + li] == pytest.approx(exp, rel=1e-9, abs=1e-12)
+                    else:
+                        assert np.isnan(cI[k, 3 + li])
+        assert np.all(np.isnan(np.loadtxt(out / 'cI_ROI004_e00.dat', ndmin=2)[:, 2:]))
+        steps = [line.split()[2:4] for line in (out / sf.ANALYSIS_LOG_FNAME).read_text(encoding='utf-8').splitlines()]
+        assert steps == [['ROIproc.doDLS', 'started'], ['ROIproc.doSLS', 'started'], ['ROIproc.doSLS', 'completed'],
+                         ['ROIproc.AverageG2M1', 'started'], ['ROIproc.AverageG2M1', 'completed'], ['ROIproc.doDLS', 'completed']]
+        assert (out / proc.out_names['DLS_log']).is_file()
+
+
+def test_average_g2m1_multi_all_files(tmp_path, monkeypatch):
+    """Regression: AverageG2M1_multi() skipped the last len(cI_file_list) % num_threads files"""
+    calls = []
+
+    class _SyncProcess():
+        """Runs the target when started, in this process"""
+        def __init__(self, target, args):
+            self.target, self.args = target, args
+        def start(self):
+            calls.append(self.args[0])
+            self.target(*self.args)
+        def join(self):
+            pass
+
+    monkeypatch.setattr(RP, 'Process', _SyncProcess)
+    corr = np.full((2, 6), 0.5)
+    files = [_write_cI(tmp_path / 'cI_ROI{0:03d}_e00.dat'.format(i), corr, [1, 2], np.arange(6.0)) for i in range(5)]
+    RP.AverageG2M1_multi(files, num_threads=2)
+    assert calls == files
+    for i in range(5):
+        assert (tmp_path / 'g2m1_ROI{0:03d}_e00.dat'.format(i)).is_file()
+
+
 def test_image_times_from_fps(write_mifile, rng):
     """Regression: without image times, ROIproc computed them as np.arange(0, N/fps, 1/fps),
     which rounding makes one element too long for some N and fps (11 times for 10 images at 3 fps)."""
@@ -149,6 +294,10 @@ def test_sals_dls_correlated_speckle(tmp_path, write_mifile, rng):
     config = Config.Config(str(out / 'SALSconfig.ini'))
     assert config.Get('General', 'generated_by') == 'SALS.doDLS'
     assert config.Get('SALS', 'ctrPos', None, float) == [20, 16]
+    # analysis steps logged with the name of the class
+    log = (out / sf.ANALYSIS_LOG_FNAME).read_text(encoding='utf-8')
+    for step in ['SALS.doDLS', 'SALS.doSLS', 'SALS.AverageG2M1']:
+        assert step in log
 
 
 def test_subpixel_peak_paraboloid():
@@ -187,6 +336,27 @@ def test_run_from_handwritten_config(tmp_path, monkeypatch, caplog, speckle_stac
                           outputSubfolder=None)
     assert (tmp_path / 'results' / 'g2m1_ROI000_e00.dat').is_file()
     assert 'unknown analysis type' not in caplog.text
+
+
+@pytest.mark.filterwarnings('ignore:Mean of empty slice:RuntimeWarning')
+@pytest.mark.filterwarnings('ignore:Degrees of freedom:RuntimeWarning')
+def test_load_from_config_relative_filename(tmp_path, monkeypatch, caplog, write_mifile, rng):
+    """Regression: LoadFromConfig() of a configuration file given by a relative path warned that its root folder (saved
+    as an absolute path) was different from the folder of the file, also when it was the same folder"""
+    shape = (40, 44)
+    proc = RP.ROIproc(write_mifile((rng.random((6,) + shape) * 4 + 1).astype(np.float32)), _roi_test_masks(shape))
+    with np.errstate(invalid='ignore'):
+        proc.doDLS(str(tmp_path / 'out'), lagtimes=[1])
+    (tmp_path / 'moved').mkdir()
+    shutil.copy(str(tmp_path / 'out' / 'ROIprocConfig.ini'), str(tmp_path / 'moved' / 'ROIprocConfig.ini'))
+    monkeypatch.chdir(tmp_path)
+    with caplog.at_level(logging.WARNING, logger='DSH.ROIproc'):
+        RP.LoadFromConfig(os.path.join('out', 'ROIprocConfig.ini'), runAnalysis=False)
+    assert 'is different from' not in caplog.text
+    # a configuration file in another folder than its root folder: still a warning
+    with caplog.at_level(logging.WARNING, logger='DSH.ROIproc'):
+        RP.LoadFromConfig(os.path.join('moved', 'ROIprocConfig.ini'), runAnalysis=False)
+    assert 'is different from' in caplog.text
 
 
 # ---------------------------------------------------------------- SLS: background and exposure times
@@ -356,27 +526,52 @@ def _write_cI(path, corr, lags, times, idx=None, d0=0.8):
 CI_LAGS = [1, 2, 3, 4, 6, 8, 12, 16, 24]
 
 
-@pytest.mark.parametrize('z_profile, q, beta, rate0', [('StrExp', 1.0, 1.0, 0.5), ('StrExp', 1.0, 1.5, 0.5), ('Parabolic', 4.25, 1.0, 0.2)])
-def test_compute_rates_slowly_varying_rate(tmp_path, rng, z_profile, q, beta, rate0):
+@pytest.mark.parametrize('corr_model, q, params, rate0', [('strexp', 1.0, None, 0.5), ('strexp', 1.0, {'beta': 1.5}, 0.5),
+                                                          ('parabolic', 4.25, None, 0.2)])
+def test_compute_rates_slowly_varying_rate(tmp_path, rng, corr_model, q, params, rate0):
     """A rate changing slowly compared with the decay of the correlations is recovered time by time;
     the output file has the columns of the docstring, and corr_rms is the noise of the correlations."""
     fps, noise = 10.0, 0.01
     t = np.arange(400) / fps
     rate = rate0 * (1 + 0.3 * np.sin(t / 6))
-    corr = DR.corr_from_rate(rate, CI_LAGS, 1 / fps, z_profile=z_profile, q=q, beta=beta)
+    corr = DR.corr_from_rate(rate, CI_LAGS, 1 / fps, corr_model=corr_model, q=q, params=params)
     corr += rng.normal(0, noise, corr.shape)
     fname = _write_cI(tmp_path / 'cI_ROI003_e01.dat', corr, CI_LAGS, t)
-    res = RP.ComputeRates(fname, z_profile=z_profile, q=q, beta=beta, symm_only=True)
+    res = RP.ComputeRates(fname, corr_model=corr_model, q=q, params=params, symm_only=True)
     assert res['fname'] == str(tmp_path / 'rate_ROI003_e01.dat')
     assert np.nanmedian(np.abs(res['rate'] / rate - 1)) < 0.02
     assert np.nanmedian(res['corr_rms']) == pytest.approx(noise, rel=0.3)
+    columns = ['idx', 't', 'rate', 'corr_rms', 'offset', 'rate_err', 'offset_err', 'rss', 'num_delays']
     with open(res['fname']) as f:
-        assert f.readline().strip('#\n').split('\t') == ['idx', 't', 'rate', 'corr_rms', 'offset', 'fit_err', 'num_delays']
+        assert f.readline().strip('#\n').split('\t') == columns
     saved = np.loadtxt(res['fname'], ndmin=2)
-    for i, col in enumerate(['idx', 't', 'rate', 'corr_rms', 'offset', 'fit_err', 'num_delays']):
+    for i, col in enumerate(columns):
         np.testing.assert_allclose(saved[:, i], res[col])
     # the same as DecayRates.rate_timetrace() on the correlations [lag, time]
-    np.testing.assert_allclose(res['rate'], DR.rate_timetrace(corr, CI_LAGS, times=t, z_profile=z_profile, q=q, beta=beta, symm_only=True))
+    np.testing.assert_allclose(res['rate'], DR.rate_timetrace(corr, CI_LAGS, times=t, corr_model=corr_model, q=q, params=params,
+                                                              symm_only=True))
+
+
+@pytest.mark.parametrize('mode', ['pixel', 'free'])
+def test_compute_rates_fitted_param(tmp_path, rng, mode):
+    """Parameters of the model fitted with the rate: their values and errors are saved in columns <name>, <name>_err
+    (the same on every line for 'pixel'), and corr_rms uses them"""
+    fps, noise, beta = 10.0, 0.005, 1.5
+    t = np.arange(300) / fps
+    rate = np.full(len(t), 0.5)
+    corr = DR.corr_from_rate(rate, CI_LAGS, 1 / fps, corr_model='strexp', params={'beta': beta})
+    corr += rng.normal(0, noise, corr.shape)
+    fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr, CI_LAGS, t)
+    res = RP.ComputeRates(fname, params={'beta': {'mode': mode, 'bounds': [0.3, 3]}}, fit_corr=True)
+    with open(res['fname']) as f:
+        assert f.readline().strip('#\n').split('\t')[-2:] == ['beta', 'beta_err']
+    assert np.nanmedian(res['beta']) == pytest.approx(beta, rel=0.05)
+    assert np.nanmedian(np.abs(res['rate'] / 0.5 - 1)) < 0.03
+    assert np.nanmedian(res['corr_rms']) == pytest.approx(noise, rel=0.3)
+    if mode == 'pixel':
+        assert np.all(res['beta'] == res['beta'][0]) and res['beta_err'][0] < 0.01
+    with pytest.raises(ValueError):
+        RP.ComputeRates(fname, params={'beta': {'mode': mode}}, regularized=True)
 
 
 def test_compute_rates_nonuniform_times(tmp_path, rng):
@@ -384,7 +579,7 @@ def test_compute_rates_nonuniform_times(tmp_path, rng):
     the regularized fit, which needs uniform sampling, raises ValueError."""
     t = np.concatenate([np.arange(150) * 0.1, 15 + np.arange(1, 101) * 0.3])
     rate = np.full(len(t), 0.5)
-    corr = DR.corr_from_rate(rate, CI_LAGS, times=t, z_profile='StrExp') + rng.normal(0, 0.01, (len(CI_LAGS), len(t)))
+    corr = DR.corr_from_rate(rate, CI_LAGS, times=t, corr_model='strexp') + rng.normal(0, 0.01, (len(CI_LAGS), len(t)))
     fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr, CI_LAGS, t)
     res = RP.ComputeRates(fname)
     for part in [slice(10, 140), slice(160, -10)]:
@@ -400,7 +595,7 @@ def test_compute_rates_regularized_fast_change(tmp_path, rng):
     t = np.arange(300) / fps
     rate = 0.2 + 2.0 * np.exp(-0.5 * ((t - 30) / 1.0) ** 2)
     lags = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50]
-    corr = DR.corr_from_rate(rate, lags, 1 / fps, z_profile='StrExp') + rng.normal(0, 0.02, (len(lags), len(t)))
+    corr = DR.corr_from_rate(rate, lags, 1 / fps, corr_model='strexp') + rng.normal(0, 0.02, (len(lags), len(t)))
     fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr, lags, t)
     qs = RP.ComputeRates(fname, symm_only=True)
     reg = RP.ComputeRates(fname, regularized=True, reg_param=1e-2, save_prefix='rateReg')
@@ -420,14 +615,14 @@ def test_compute_rates_ref_step(tmp_path, rng, caplog):
     fps, lags = 10.0, [2, 3, 4, 6, 8, 12, 16]
     t = np.arange(400) / fps
     rate = np.full(len(t), 0.8)
-    corr = DR.corr_from_rate(rate, lags, 1 / fps, z_profile='StrExp') + rng.normal(0, 0.01, (len(lags), len(t)))
+    corr = DR.corr_from_rate(rate, lags, 1 / fps, corr_model='strexp') + rng.normal(0, 0.01, (len(lags), len(t)))
     fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr[:, ::2], lags, t[::2], idx=np.arange(0, len(t), 2))
     with caplog.at_level(logging.WARNING, logger='DSH.ROIproc'):
         res = RP.ComputeRates(fname, ref_step=2)
     assert 'not multiples of ref_step=2' in caplog.text
     assert np.nanmedian(np.abs(res['rate'] / 0.8 - 1)) < 0.02
     keep = [i for i, lag in enumerate(lags) if lag % 2 == 0]
-    expected = DR.rate_timetrace(corr[keep, ::2], [lags[i] // 2 for i in keep], times=t[::2], z_profile='StrExp')
+    expected = DR.rate_timetrace(corr[keep, ::2], [lags[i] // 2 for i in keep], times=t[::2], corr_model='strexp')
     np.testing.assert_allclose(res['rate'], expected)
 
 

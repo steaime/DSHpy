@@ -1,10 +1,12 @@
 import os
 import logging
 import numpy as np
-import matplotlib.pyplot as plt
 from DSH import SharedFunctions as sf   # <-- available on: https://github.com/steaime/DSHpy
 
 logger = logging.getLogger(__name__)
+
+# Decay rates (1/ms) of the distributions computed by pseudo_contin()
+CONTIN_GAMMA = np.logspace(-4, 3, 300)
 
 
 def get_fpath(froot, angle_idx, rep_idx, fname_pre='', fname_ext='.ASC'):
@@ -18,7 +20,11 @@ def browse_folder(froot, fname_pre='', fname_ext='.ASC'):
     nrep = np.max([sf.LastIntInStr(f) for f in corr_fnames])
     return corr_fnames, unique_angleIDs, nrep
 
-def read_file(fpath, skiplines=15, corr_hdr='"Correlation"', count_hdr='"Count Rate"', key_split=':', max_count=1000, plot=False):
+def read_file(fpath, skiplines=15, corr_hdr='"Correlation"', count_hdr='"Count Rate"', key_split=':', max_count=1000):
+    """Reads an ALV correlator file (.ASC): metadata, correlation functions and count rates
+
+    Plot the result with Plotter.DLSRawData()
+    """
     res = {}
     #print(fpath)
     with open(fpath, encoding="latin-1") as f:
@@ -64,27 +70,12 @@ def read_file(fpath, skiplines=15, corr_hdr='"Correlation"', count_hdr='"Count R
                     break
             count_data.append(tmp_row)
         res['count'] = np.asarray(count_data)
-        if plot:
-            fig, ax = plt.subplots(figsize=(10,10), nrows=2)
-            ax[0].plot(res['corr'][:,0], res['corr'][:,1], '.', label='CH0')
-            ax[0].plot(res['corr'][:,0], res['corr'][:,2], '.', label='CH1')
-            ax[0].set_xscale('log')
-            ax[0].set_xlabel(r'$\tau$ [ms]')
-            ax[0].set_ylabel(r'$g_2(q, \tau) - 1$')
-            ax[0].legend()
-            ax[1].plot(res['count'][:,0], res['count'][:,1], label='CH0')
-            ax[1].plot(res['count'][:,0], res['count'][:,2], label='CH1')
-            ax[1].set_xlabel(r'$t$ [s]')
-            ax[1].set_ylabel(r'$I(q, t)$')
-            ax[1].legend()
-            res['plot'] = fig
     return res
 
-def merge_results(froot, fname_pre='', fname_ext='.ASC', plot=True, out_folder=None):
+def merge_results(froot, fname_pre='', fname_ext='.ASC'):
     """Averages the correlation functions of all repetitions, for each angle in folder froot.
 
-    If plot is True, the figure is saved as CorrFunctions_exp.png in out_folder
-    (default: froot, the folder of the input files).
+    Plot the result with Plotter.DLSCorrelations()
     """
 
     corr_fnames, unique_angleIDs, nrep = browse_folder(froot, fname_pre, fname_ext)
@@ -122,37 +113,17 @@ def merge_results(froot, fname_pre='', fname_ext='.ASC', plot=True, out_folder=N
         expfit_corr.append(np.exp(np.poly1d(expfitp)(dt)))
         exptau.append(-2.0/expfitp[0])
         
-    if plot:
-        colors = plt.cm.jet(np.linspace(0,1,len(avg_corr)))
-            
-        fig, ax = plt.subplots(figsize=(12,21), nrows=3)
-        for i in range(len(avg_corr)):
-            ax[0].errorbar(dt, avg_corr[i], yerr=std_corr[i], fmt='.', color=colors[i], label='{0:.1f}'.format(q[i]))
-            ax[1].errorbar(dt, avg_corr[i]/avg_corr[i][0], yerr=std_corr[i]/avg_corr[i][0], fmt='.', color=colors[i], label='{0:.1f}'.format(q[i]))
-            ax[1].plot(dt, expfit_corr[i], ':', color=colors[i])
-            ax[2].errorbar(dt, avg_corr[i]/avg_corr[i][0], yerr=std_corr[i]/avg_corr[i][0], fmt='.', color=colors[i], label='{0:.1f}'.format(q[i]))
-            ax[2].plot(dt, expfit_corr[i], ':', color=colors[i])
-
-        for i in [0,1]:
-            ax[i].set_xscale('log')
-        ax[2].set_yscale('log')
-        ax[2].set_xlim([0,10])
-        ax[2].set_ylim([0.01,1])
-        ax[-1].set_xlabel(r'$\tau$ [ms]')
-        ax[0].set_ylabel(r'$g_2(q, \tau) - 1$')
-        for i in [1,2]:
-            ax[i].set_ylabel(r'$\left[ g_2(q, \tau) - 1 \right]/\beta$')
-        ax[1].legend()
-
-        fig.savefig(os.path.join(froot if out_folder is None else out_folder, 'CorrFunctions_exp.png'))
-
     return {'tau': np.array(dt), 'q': np.array(q), 'avg_corr': np.array(avg_corr), 'std_corr': np.array(std_corr), 
             'exptau': np.array(exptau), 'expfit_corr': np.array(expfit_corr)}
 
-def pseudo_contin(res, plot=True):
+def pseudo_contin(res):
+    """CONTIN-like inversion of the correlation functions averaged by merge_results(): distribution of
+    decay rates (CONTIN_GAMMA, in 1/ms), one per angle, by Laplace inversion regularized for smoothness.
+    Plot the result with Plotter.DLSDistribution()
+    """
 
     cp = sf.ImportOptional('cvxpy', 'cvxpy', 'dls', 'DLSfuncs.pseudo_contin()')
-    Gamma = np.logspace(-4, 3, 300) # bins for decay rates (units of 1/ms)
+    Gamma = CONTIN_GAMMA # bins for decay rates (units of 1/ms)
     K = np.exp(-np.outer(res['tau'], Gamma)) # kernel matrix for discretized Laplace transform
     L = np.diff(np.eye(len(Gamma)), 2, axis=0) # smoothness operator
     alpha = 1e-2 # regularization parameter
@@ -168,20 +139,5 @@ def pseudo_contin(res, plot=True):
         problem = cp.Problem(objective)
         problem.solve()
         Gamma_distr.append(x.value)
-
-    if plot:
-        fig, ax = plt.subplots(figsize=(10,6), ncols=2)
-        fig.suptitle("CONTIN-like inversion")
-        for i in range(len(Gamma_distr)):
-            ax[0].loglog(Gamma, Gamma_distr[i], label='{0:.1f}'.format(res['q'][i]))
-            ax[1].loglog(Gamma/res['q'][i]**2, Gamma_distr[i], label='{0:.1f}'.format(res['q'][i]))
-        ax[0].set_xlabel(r"Decay rate $\Gamma[ms^{-1}]$ ")
-        ax[0].set_ylabel("Amplitude")
-        ax[1].set_xlabel(r"$\Gamma/q^2 [\mu m^2/ms]$")
-        ax[0].legend()
-        for cax in ax:
-            cax.set_ylim([1e-3, 1])
-        ax[1].set_xlim([1e-6, 1])
-        fig.tight_layout()
 
     return Gamma_distr

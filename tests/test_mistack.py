@@ -241,6 +241,81 @@ def test_get_mifile_first_and_out_of_range(tmp_path, rng):
     stack.CloseAll()
 
 
+def _get_values_reference(data, pxLocs, tList, lag_pos, lags, readConsecutive, lagFlip):
+    """GetValues() as it used to be computed: contiguous pixels of the file from each location, [pixel, lag, time]"""
+    n_mi, n_img, height, width = data.shape
+    flat = data.reshape(n_mi, n_img, height * width)
+    res = np.full((len(pxLocs), len(lag_pos), len(tList), readConsecutive), np.nan)
+    for li, (pos, lag) in enumerate(zip(lag_pos, lags)):
+        for ti, t in enumerate(tList):
+            img = t - lag if lagFlip else t
+            if img < 0:
+                continue
+            for pi, (r, c) in enumerate(pxLocs):
+                res[pi, li, ti] = flat[pos, img, r * width + c:r * width + c + readConsecutive]
+    return np.moveaxis(res, -1, 1).reshape(len(pxLocs) * readConsecutive, len(lag_pos), len(tList))
+
+
+@pytest.mark.parametrize('px_format, dtype, out_dtype', [('f', np.float32, np.float32), ('d', np.float64, np.float64),
+                                                         ('H', np.uint16, np.float32), ('i', np.int32, np.float64)])
+@pytest.mark.parametrize('merged', [False, True])
+@pytest.mark.filterwarnings('ignore::DSH.SharedFunctions.IntegerOverflowWarning')
+def test_get_values_layout_and_dtype(tmp_path, rng, px_format, dtype, out_dtype, merged):
+    """GetValues() returns [pixel (x readConsecutive), lag, time] read from memory-mapped files, allocated once with
+    dtype float32 when pixels are exactly represented in float32, float64 otherwise; NaN for missing (flipped) values;
+    consecutive pixels continue on the next row (as stored in the file)"""
+    data = (rng.random((3, 6, 4, 5)) * 1000).astype(dtype)
+    lags = [1, 2, 4]
+    if merged:
+        fname = str(tmp_path / 'merged.dat')
+        MIs.Export(fname, str(tmp_path / 'merged_metadata.ini'), data=data, idx_list=lags, merge=True,
+                   metadata={'px_format': px_format})
+        stack = MIs.MIstack(fname, Load=True)
+    else:
+        meta = {'hdr_len': 0, 'shape': [6, 4, 5], 'px_format': px_format}
+        fnames = []
+        for pos, lag in enumerate(lags):
+            fnames.append(str(tmp_path / 'cI_d{0}.dat'.format(lag)))
+            MI.MIfile(fnames[-1], meta).WriteData(data[pos])
+        stack = MIs.MIstack(fnames, meta, Load=True)
+    pxLocs = [[0, 0], [2, 3], [3, 4], [1, 3]]
+    tList = [0, 2, 3, 5]
+    for rc in [1, 3]:
+        for flip in [False, True]:
+            locs = pxLocs if rc == 1 else pxLocs[:2] + [[1, 3]]   # [1, 3] + 3 pixels: continues on row 2
+            res = stack.GetValues(locs, tList, [4, 1], do_squeeze=False, readConsecutive=rc, lagFlip=flip)
+            assert res.dtype == out_dtype and res.shape == (len(locs) * rc, 2, len(tList))
+            exp = _get_values_reference(data.astype(np.float64), locs, tList, [2, 0], [4, 1], rc, flip)
+            np.testing.assert_array_equal(res, exp)
+    # one pixel, one lag: squeezed time trace; GetTimetrace in the layout used by RateMaps
+    np.testing.assert_array_equal(stack.GetValues([2, 3], tList, 2), data[1, tList, 2, 3])
+    block = stack.GetTimetrace([1, 1], readConsecutive=3, lagFlip=False, squeezeResult=False)
+    assert block.shape == (3, 3, 6)
+    np.testing.assert_array_equal(block, np.moveaxis(data[:, :, 1, 1:4], -1, 0))
+    # pixels beyond the end of the image: read as stored in the file (next image, here of the same MIfile)
+    res = stack.GetValues([[3, 3]], [1], [2], do_squeeze=False, readConsecutive=4)
+    np.testing.assert_array_equal(res[:, 0, 0], np.concatenate([data[1, 1, 3, 3:], data[1, 2, 0, :2]]))
+    with pytest.raises(IOError):
+        stack.GetValues([1, 1], [6], [1])
+    stack.CloseAll()
+
+
+def test_get_values_masks_float64(tmp_path, rng):
+    """Averages on masks (whole images read once per time and lag, for all masks) are float64"""
+    data = rng.random((2, 3, 4, 5)).astype(np.float32)
+    fname = str(tmp_path / 'merged.dat')
+    MIs.Export(fname, str(tmp_path / 'merged_metadata.ini'), data=data, idx_list=[1, 2], merge=True)
+    stack = MIs.MIstack(fname, Load=True)
+    masks = np.zeros((2, 4, 5))
+    masks[0, :2] = 1
+    masks[1, 1:, 2:] = 1
+    res = stack.GetValues(list(masks), [0, 2], [1, 2], do_squeeze=False)
+    assert res.dtype == np.float64 and res.shape == (2, 2, 2)
+    exp = [[[np.mean(data[l, t] * m) / np.mean(m) for t in [0, 2]] for l in range(2)] for m in masks]
+    np.testing.assert_allclose(res, exp, rtol=1e-12)
+    stack.CloseAll()
+
+
 def test_get_timetrace_stack_of_one_mifile(tmp_path, rng):
     """Regression: GetTimetrace() raised IndexError on a stack of one MIfile
     (it read the number of images from the second MIfile)"""

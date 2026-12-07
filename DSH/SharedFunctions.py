@@ -1,5 +1,7 @@
 import os
 import re
+import time
+import contextlib
 import bisect
 import inspect
 import logging
@@ -28,7 +30,7 @@ def ImportOptional(module, package, extra, feature):
     package : str, name of the package to install with pip (e.g. 'scikit-image')
     extra :   str, the optional dependency group of DSH that installs it (e.g. 'postproc'),
               see [project.optional-dependencies] in pyproject.toml
-    feature : str, what needs the package (e.g. 'RateMaps.RefineMC()'), for the error message
+    feature : str, what needs the package (e.g. 'DLSfuncs.pseudo_contin()'), for the error message
 
     Returns
     -------
@@ -82,6 +84,9 @@ def CheckCastOverflow(data, target_dtype, context='', stacklevel=4):
     target maximum become inf. Nothing is checked if the cast is always safe.
 
     Returns True if a risk was detected, False otherwise.
+
+    No full-size copy of data is made: the extrema are computed in chunks of at most
+    CHECK_CHUNK_ELEMS elements (for float data, only the finite values are considered)
     """
     src = np.asarray(data)
     target = np.dtype(target_dtype)
@@ -90,10 +95,10 @@ def CheckCastOverflow(data, target_dtype, context='', stacklevel=4):
     prefix = (context + ': ') if context else ''
     if target.kind in 'iu' and src.dtype.kind in 'biuf':
         if src.dtype.kind == 'f':
-            finite = np.isfinite(src)
-            if not np.all(finite):
+            n_nonfinite = sum(chunk.size - np.count_nonzero(np.isfinite(chunk)) for chunk in _IterChunks(src))
+            if n_nonfinite > 0:
                 WarnOverflowRisk('{0}{1} NaN/inf values cast to integer type {2}: their stored value is undefined'.format(
-                    prefix, np.sum(~finite), target), stacklevel)
+                    prefix, n_nonfinite, target), stacklevel)
                 return True
         info = np.iinfo(target)
         mn, mx = np.min(src), np.max(src)
@@ -102,12 +107,42 @@ def CheckCastOverflow(data, target_dtype, context='', stacklevel=4):
                              'out-of-range values will wrap around'.format(prefix, mn, mx, target, info.min, info.max), stacklevel)
             return True
     elif target.kind == 'f' and src.dtype.kind in 'iuf':
-        finite = src[np.isfinite(src)] if src.dtype.kind == 'f' else src
-        if finite.size > 0 and np.max(np.abs(finite)) > np.finfo(target).max:
+        if src.dtype.kind == 'f':
+            # largest absolute value among finite values (0 if there are none): max(max(src), -min(src)),
+            # with initial=0, restricted to finite values
+            zero = src.dtype.type(0)
+            mx = max(max(np.max(chunk, where=np.isfinite(chunk), initial=zero), -np.min(chunk, where=np.isfinite(chunk), initial=zero))
+                     for chunk in _IterChunks(src))
+        else:
+            # Python ints: no wrap-around (e.g. -np.min() of unsigned integers)
+            mx = max(abs(int(np.max(src))), abs(int(np.min(src))))
+        if mx > np.finfo(target).max:
             WarnOverflowRisk('{0}values up to {1} exceed the maximum of {2}: they will become inf'.format(
-                prefix, np.max(np.abs(finite)), target), stacklevel)
+                prefix, mx, target), stacklevel)
             return True
     return False
+
+
+# CheckCastOverflow() checks float arrays in chunks of at most this number of elements
+CHECK_CHUNK_ELEMS = 2**24
+
+
+def _IterChunks(arr, chunk_elems=None):
+    """Iterates over chunks (views) of arr, of at most chunk_elems elements (default: CHECK_CHUNK_ELEMS)
+    if arr is contiguous; otherwise, over chunks along the first axis (whole arr for 0D/1D arrays)"""
+    if chunk_elems is None:
+        chunk_elems = CHECK_CHUNK_ELEMS
+    if arr.ndim == 0:
+        yield arr.reshape(1)
+    elif arr.flags.c_contiguous or arr.flags.f_contiguous:
+        flat = arr.reshape(-1, order='C' if arr.flags.c_contiguous else 'F')
+        for i in range(0, flat.size, chunk_elems):
+            yield flat[i:i+chunk_elems]
+    else:
+        row_elems = max(1, arr[0].size if arr.shape[0] > 0 else 1)
+        rows = max(1, chunk_elems // row_elems)
+        for i in range(0, arr.shape[0], rows):
+            yield arr[i:i+rows]
     
 
 def AllIntInStr(my_string):
@@ -558,6 +593,73 @@ def TimeStr(fmt="%H:%M:%S"):
 
 def NowToStr(fmt="%m/%d/%Y, %H:%M:%S"):
     return datetime.datetime.now().strftime(fmt)
+
+# Name of the log of the analysis steps run in an output folder (see LogAnalysisStep)
+ANALYSIS_LOG_FNAME = 'analysis_log.txt'
+
+def _LogValueStr(value, max_items=8):
+    """Short string for a parameter value in the analysis log: long lists are abbreviated"""
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)) and len(value) > max_items:
+        return '[{0}, {1}, {2}, ..., {3}] ({4} values)'.format(value[0], value[1], value[2], value[-1], len(value))
+    return str(value)
+
+def WriteAnalysisLog(folder, step, status, message=''):
+    """Appends one line to the analysis log (analysis_log.txt) of a folder, which is created if needed
+
+    Parameters
+    ----------
+    folder : output folder of the analysis
+    step : name of the analysis step (e.g. 'CorrMaps.Compute')
+    status : 'started', 'completed', 'failed', 'note', ...
+    message : text written after the status
+    """
+    CheckCreateFolder(folder)
+    line = '{0}  {1:<28s} {2:<10s} {3}'.format(NowToStr('%Y-%m-%d %H:%M:%S'), str(step), str(status), str(message)).rstrip()
+    with open(os.path.join(folder, ANALYSIS_LOG_FNAME), 'a', encoding='utf-8') as fh:
+        fh.write(line + '\n')
+
+class _AnalysisStep():
+    """Analysis step being logged by LogAnalysisStep"""
+    def __init__(self, folder, step):
+        self.folder = folder
+        self.step = step
+        self.start_time = None
+    def Note(self, message):
+        """Writes a line about this step in the analysis log"""
+        WriteAnalysisLog(self.folder, self.step, 'note', message)
+    def Elapsed(self):
+        """Seconds since the step started"""
+        return time.time() - self.start_time
+
+@contextlib.contextmanager
+def LogAnalysisStep(folder, step, params=None):
+    """Logs an analysis step in the analysis log of its output folder (analysis_log.txt), with its run time
+
+    Writes one line when the step starts (with params), one when it ends (with the run time) or fails
+    (with the error, which is raised again). Lines are appended: the file keeps the history of the folder.
+
+        with sf.LogAnalysisStep(out_folder, 'RateMaps.Compute', {'corr_model': 'strexp'}) as log_step:
+            ...
+            log_step.Note('pixel block 1 of 8: 10.2 s')
+
+    Parameters
+    ----------
+    folder : output folder of the analysis (created if needed)
+    step : name of the step, e.g. 'CorrMaps.Compute'
+    params : None, or dict of the main parameters of the step, written on the first line
+    """
+    log_step = _AnalysisStep(folder, step)
+    params_str = '' if params is None else ', '.join('{0}={1}'.format(k, _LogValueStr(v)) for k, v in params.items())
+    WriteAnalysisLog(folder, step, 'started', params_str)
+    log_step.start_time = time.time()
+    try:
+        yield log_step
+    except BaseException as err:
+        WriteAnalysisLog(folder, step, 'failed', 'after {0:.1f} s: {1}: {2}'.format(log_step.Elapsed(), type(err).__name__, err))
+        raise
+    WriteAnalysisLog(folder, step, 'completed', '{0:.1f} s'.format(log_step.Elapsed()))
 
 def MoveListElement(lst, old_idx, new_idx):
     if (new_idx < 0):

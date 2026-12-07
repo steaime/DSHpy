@@ -109,3 +109,20 @@ def test_config_reads_repo_corrmap_config(repo_test_data):
     assert conf.HasSection('kernel')
     assert conf.Get('kernel', 'sigma', None, float) == [2.5, 1.5]
     assert conf.Get('corrmap_parameters', 'lags', None, int) == [1]
+
+
+# ---------------------------------------------------------------- analysis log
+def test_analysis_log(tmp_path):
+    """LogAnalysisStep appends started/note/completed lines with the run time, and failed lines with the error"""
+    folder = str(tmp_path / 'out')
+    with sf.LogAnalysisStep(folder, 'Test.Step', {'lags': list(range(40)), 'q': 1.5}) as log_step:
+        log_step.Note('half way')
+    with pytest.raises(ValueError):
+        with sf.LogAnalysisStep(folder, 'Test.Fail'):
+            raise ValueError('bad value')
+    lines = (tmp_path / 'out' / sf.ANALYSIS_LOG_FNAME).read_text(encoding='utf-8').splitlines()
+    assert len(lines) == 5
+    assert 'Test.Step' in lines[0] and 'started' in lines[0] and '(40 values)' in lines[0] and 'q=1.5' in lines[0]
+    assert 'note' in lines[1] and 'half way' in lines[1]
+    assert 'completed' in lines[2] and lines[2].endswith(' s')
+    assert 'failed' in lines[4] and 'ValueError: bad value' in lines[4]

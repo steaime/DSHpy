@@ -2,8 +2,10 @@ import os
 import logging
 import bisect
 import collections
+import contextlib
 import math
 import numpy as np
+from scipy import sparse
 from multiprocessing import Process
 
 from DSH import Config as cf
@@ -14,6 +16,11 @@ from DSH import IOfunctions as iof
 from DSH import DecayRates as DR
 
 logger = logging.getLogger(__name__)
+
+# ROIproc.ROIaverageProduct(), reading images one by one (no_buffer=True or MIstack input), keeps the
+# last images read in a cache of at most this size (bytes), so that images used twice (e.g. as first and
+# second image of pairs separated by a time delay) are usually read once
+ROI_IMAGE_CACHE_BYTES = 256 * 1024**2
 
 def MaskCoordsFromBoundaries(c0_list, c1_list=None, flatten_res=True):
     """Generate a list of polar masks coordinates, each mask of the form [c0, c1, dc0, dc1]
@@ -390,9 +397,12 @@ def LoadImageTimes(img_times_source, usecols=0, skiprows=1, root_folder=None, de
     '''
     return iof.LoadImageTimes(img_times_source, usecols=usecols, skiprows=skiprows, root_folder=root_folder, return_unique=return_unique)
 
-def AverageG2M1_multi(cI_file_list, avg_interval=None, save_fname=None, save_prefix='g2m1', cut_prefix_len=2, delimiter='\t', comment='#', save_stderr=False, 
+def AverageG2M1_multi(cI_file_list, avg_interval=None, save_fname=None, save_prefix='g2m1', cut_prefix_len=2, delimiter='\t', comment='#', save_stderr=False,
                       sharp_bound=False, lag_tolerance=1e-2, lag_tolerance_isrelative=True, imgTimes=None, verbose=0, num_threads=1):
-    for pool in range(len(cI_file_list)//num_threads):
+    """AverageG2M1() on a list of cI files, on num_threads processes at a time (see AverageG2M1() for the parameters)"""
+    num_threads = max(1, int(num_threads))
+    # the last pool can have less than num_threads files
+    for pool in range(int(math.ceil(len(cI_file_list) / num_threads))):
         procs = []
         min_idx, max_idx = pool*num_threads, min(len(cI_file_list), (pool+1)*num_threads)
         for k in range(min_idx, max_idx):
@@ -457,7 +467,7 @@ def AverageG2M1(cI_file, avg_interval=None, save_fname=None, save_prefix='g2m1',
            g2m1_out, header=str_hdr_g, delimiter=delimiter, comments=comment)
 
 def ComputeRates(cI_file, save_fname=None, save_prefix='rate', cut_prefix_len=2, delimiter='\t', comment='#',
-                 z_profile='StrExp', q=1.0, beta=1.0, ref_step=1, regularized=False, reg_param=1e-2, reg_order=2,
+                 corr_model='strexp', q=1.0, params=None, ref_step=1, regularized=False, reg_param=1e-2, reg_order=2,
                  corr_range=None, time_tolerance=1e-2, **fit_kw):
     """Decay rate as a function of time from a cI file (time-resolved correlations of one ROI, saved by ROIproc.doDLS())
 
@@ -480,17 +490,23 @@ def ComputeRates(cI_file, save_fname=None, save_prefix='rate', cut_prefix_len=2,
              (DecayRates.corr_from_rate(), with missing rates interpolated). It is of the order of the noise of the
              correlations where the model describes them, larger where it does not, e.g. where the rate changes too
              fast for the quasi-stationary assumption
-    - offset, fit_err, num_delays (only if regularized==False) : intercept and error of the fit at every time,
-             and number of time delays used (see DecayRates.rate_timetrace())
+    - offset, rate_err, offset_err, rss, num_delays (only if regularized==False) : intercept of the fit at every time,
+             standard errors of rate and intercept, sum of squared residuals and number of time delays used
+             (see DecayRates.rate_timetrace())
+    - <name>, <name>_err (only if regularized==False) : value and standard error of every fitted parameter of the
+             model (mode 'free': one value per time; 'pixel' or 'global': one value, the same on every line)
 
     Parameters
     ----------
     cI_file : full path of the cI file: one line per reference time; columns: image index, image time, raw contrast
               (d0), then one column per time delay. Transposed cI files (doDLS(save_transposed=True)) are not supported
     save_fname, save_prefix, cut_prefix_len, delimiter, comment : output file name and format (see AverageG2M1())
-    z_profile, q, beta : model (see DecayRates.corr_model()). Default: simple exponential decay
-              ('StrExp' with beta=1, q=1). 'StrExp' with beta != 1: stretched or compressed exponential.
-              'Parabolic', 'Affine': flow profiles, with q the scattering vector
+    corr_model, q, params : model and its parameters (see DecayRates.CorrModel and DecayRates.validate_params()).
+              Default: simple exponential decay ('strexp' with beta=1, q=1). 'strexp' with params={'beta': b}:
+              stretched or compressed exponential. 'parabolic', 'affine': flow profiles, with q the scattering vector.
+              Parameters can be fitted (only if regularized==False), e.g. params={'beta': {'mode': 'pixel'}}:
+              one value for the whole file ('pixel' and 'global' are the same here), or 'free' (one value per time,
+              with fit_corr=True)
     ref_step : number of time points between consecutive lines of the cI file: 1 if doDLS() was run on all
               reference times (reftimes='all', default), n if it was run on every n-th one.
               Time delays that are not multiples of ref_step are not used
@@ -506,6 +522,7 @@ def ComputeRates(cI_file, save_fname=None, save_prefix='rate', cut_prefix_len=2,
     -------
     res : dict with the columns of the output file (1D arrays) and 'fname', the full path of the output file
     """
+    model = DR.CorrModel(corr_model)
     cI, times, lag_list = iof.ReadCIfile(cI_file, delimiter=delimiter, comments=comment)
     idx = np.loadtxt(cI_file, delimiter=delimiter, comments=comment, skiprows=1, usecols=0, ndmin=1)
     if len(times) < 2:
@@ -530,20 +547,36 @@ def ComputeRates(cI_file, save_fname=None, save_prefix='rate', cut_prefix_len=2,
         if not sf.AllWithinTolerance(dt, time_tolerance, True):
             raise ValueError('ComputeRates(): regularized=True needs evenly spaced times (times between lines of {0} '
                              'range from {1} to {2})'.format(cI_file, np.min(dt), np.max(dt)))
-        res['rate'] = DR.fit_rate_regularized(corr, lags, dt=np.mean(dt), z_profile=z_profile, q=q, beta=beta, corr_range=corr_range,
+        res['rate'] = DR.fit_rate_regularized(corr, lags, dt=np.mean(dt), corr_model=model, q=q, params=params, corr_range=corr_range,
                                               reg_param=reg_param, reg_order=reg_order, **fit_kw)
+        values = DR.validate_params(model, params)
+        values = {name: spec['value'] for name, spec in values.items()}
+        fitted = []
     else:
-        rate, offset, fit_err, mask = DR.rate_timetrace(corr, lags, times=times, z_profile=z_profile, q=q, beta=beta,
-                                                        full_output=True, **fit_kw)
-        res.update({'rate': rate, 'offset': offset, 'fit_err': fit_err, 'num_delays': np.count_nonzero(mask, axis=0)})
+        fit = DR.rate_timetrace(corr, lags, times=times, corr_model=model, q=q, params=params, full_output=True, **fit_kw)
+        res.update({key: fit[key] for key in ['rate', 'offset', 'rate_err', 'offset_err', 'rss']})
+        res['num_delays'] = np.count_nonzero(fit['mask'], axis=0)
+        values = fit['params']
+        fitted = DR._names_with_mode(DR.validate_params(model, params), 'free', 'pixel', 'global')
+        for name in fitted:
+            res[name] = np.broadcast_to(np.asarray(values[name], dtype=float), times.shape).copy()
+            res[name + '_err'] = np.broadcast_to(np.asarray(fit['params_err'].get(name, np.nan), dtype=float), times.shape).copy()
 
-    # Correlations predicted by the rate (missing rates are interpolated), compared with the data
+    # Correlations predicted by the rate (missing rates and 'free' parameters are interpolated), compared with the data
     rate = res['rate']
     valid = np.isfinite(rate)
     res['corr_rms'] = np.full(len(times), np.nan)
     if np.count_nonzero(valid) > 1:
         rate_interp = np.interp(times, times[valid], rate[valid])
-        sq_res = np.square(DR.corr_from_rate(rate_interp, lags, times=times, z_profile=z_profile, q=q, beta=beta) - corr)
+        # as DecayRates.corr_from_rate(), with parameters that can change with the reference time
+        displ = DR.compute_displ_multilag(np.concatenate([[0.0], rate_interp[1:] * np.diff(times)]), lags, 1.0)
+        cur_values = {}
+        for name, val in values.items():
+            if np.ndim(val) > 0:
+                val_ok = np.isfinite(val)
+                val = np.interp(times, times[val_ok], val[val_ok]) if np.any(val_ok) else np.full(times.shape, np.nan)
+            cur_values[name] = val
+        sq_res = np.square(model(displ, q, **cur_values) - corr)
         num = np.count_nonzero(np.isfinite(sq_res), axis=0)
         with np.errstate(invalid='ignore', divide='ignore'):
             res['corr_rms'] = np.sqrt(np.nansum(sq_res, axis=0) / num)
@@ -552,7 +585,9 @@ def ComputeRates(cI_file, save_fname=None, save_prefix='rate', cut_prefix_len=2,
     if save_fname is None:
         save_fname = save_prefix + sf.GetFilenameFromCompletePath(cI_file)[cut_prefix_len:]
     res['fname'] = os.path.join(os.path.dirname(cI_file), save_fname)
-    columns = ['idx', 't', 'rate', 'corr_rms'] + ([] if regularized else ['offset', 'fit_err', 'num_delays'])
+    columns = ['idx', 't', 'rate', 'corr_rms']
+    if not regularized:
+        columns += ['offset', 'rate_err', 'offset_err', 'rss', 'num_delays'] + [c for name in fitted for c in [name, name + '_err']]
     np.savetxt(res['fname'], np.column_stack([res[c] for c in columns]), header=delimiter.join(columns),
                delimiter=delimiter, comments=comment)
     return res
@@ -738,6 +773,8 @@ def ValidateShiftROI(SearchROI, ShiftRange, ImageShape, ValidateRange=True, debu
     else:
         resROI = [min(largestROI[2]-1, max(SearchROI[0], largestROI[0])), min(largestROI[3]-1, max(SearchROI[1], largestROI[1])), 
                   max(largestROI[0]+1, min(SearchROI[2], largestROI[2])), max(largestROI[1]+1, min(SearchROI[3], largestROI[3]))]
+        # Python integers (the bounding boxes are numpy integers): plain numbers in log messages
+        resROI = [int(v) for v in resROI]
     if debugMode:
         logger.debug('Largest ROI able to be shifted: {0}. Final result: {1}'.format(largestROI, resROI))
     return resROI
@@ -1145,7 +1182,8 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
         if folder_root is None:
             folder_root = config_folder
             logger.warning('ROIproc.LoadFromConfig: root folder inferred from configuration filename: ' + str(folder_root))
-        elif folder_root != config_folder:
+        # same folder, also if one is absolute and the other relative (General.folder is saved as an absolute path)
+        elif os.path.normcase(os.path.abspath(folder_root)) != os.path.normcase(os.path.abspath(config_folder)):
             logger.warning('ROIproc.LoadFromConfig: root folder from configuration file ({0}) is different from that inferred from configuration filename ({1})'.format(folder_root, config_folder))
     elif (type(ConfigParams) in [dict, collections.OrderedDict]):
         strlog += 'from dictionnary ({0} sections)'.format(len(ConfigParams.keys()))
@@ -1523,7 +1561,8 @@ class ROIproc():
                           'ROI_mask' : 'ROI_mask.raw',
                           'PDdata'   : 'PDdata.dat',
                           'Iavg'     : 'Iavg.dat',
-                          'Iavg_raw' : 'Iavg_raw.dat'}
+                          'Iavg_raw' : 'Iavg_raw.dat',
+                          'DLS_log'  : 'DLS_log.txt'}
         self.log_verbose = 2 # 0: only errors; 1: also warnings; 2: also info; 3: full logging, including debug info 
     
     def GetExptimes(self, exp_idx=-1, corr=True):
@@ -1640,7 +1679,35 @@ class ROIproc():
         self.ROIboundingBoxes = np.asarray(self.ROIboundingBoxes)
         if trivial_cropbb:
             self.ROI_masks_crop = None
-            
+        # the crop of the images (CropROIbb) changed: weights of the ROI averages
+        self._BuildROIweights()
+
+    def _BuildROIweights(self):
+        """Builds the weights of the ROI averages computed by ROIaverageProduct()
+
+        self.ROIweights : sparse matrix (scipy CSR) [ROI, pixel], with weight 1/N_b on the N_b pixels of ROI b
+                          (nonzero mask values) and 0 elsewhere. Pixels are those of the images cropped to the
+                          bounding box of all ROIs (self.CropROIbb, see GetImage()), flattened in C order.
+                          ROIs can overlap. The ROI averages of a cropped image I are self.ROIweights @ I.ravel()
+        self.ROIempty :   boolean array, True for ROIs without pixels (their averages are NaN)
+        """
+        row0, col0 = int(self.CropROIbb[1]), int(self.CropROIbb[0])
+        height, width = int(self.CropROIbb[3]), int(self.CropROIbb[2])
+        num_ROI = self.CountROIs()
+        indices, weights = [], []
+        counts = np.zeros(num_ROI, dtype=np.int64)
+        for ridx in range(num_ROI):
+            # the bounding box includes every ROI: all pixels of the mask are in the crop
+            px_idx = np.flatnonzero(self.ROI_masks[ridx, row0:row0+height, col0:col0+width])
+            counts[ridx] = px_idx.size
+            indices.append(px_idx)
+            weights.append(np.full(px_idx.size, 1.0/max(px_idx.size, 1)))
+        indptr = np.concatenate([[0], np.cumsum(counts)])
+        self.ROIweights = sparse.csr_matrix((np.concatenate(weights) if num_ROI > 0 else np.empty(0),
+                                             np.concatenate(indices) if num_ROI > 0 else np.empty(0, dtype=np.int64),
+                                             indptr), shape=(num_ROI, height*width))
+        self.ROIempty = (counts == 0)
+
     def SetExptimeCorrFactor(self, corrFactor):
         logger.warning('ROIproc: changing exposure time correction factor from {0:.4f} to {1:.4f} ms'.format(self.ExpTimeCorrFactor, corrFactor))
         self.ExpTimeCorrFactor = corrFactor
@@ -1689,11 +1756,12 @@ class ROIproc():
         '''
         Assumes that buffer contains images already cropped to size CropROIbb
         '''
-        if (self.MIinput.ReadFileHandle is None):
+        # MIstack input: no ReadFileHandle, OpenForReading() opens the MIfiles that are not open yet
+        if (getattr(self.MIinput, 'ReadFileHandle', None) is None):
             self.MIinput.OpenForReading()
         return self.MIinput.GetImage(image_idx, cropROI=self.CropROIbb, buffer=buffer, buffer_crop=False)
     def GetCroppedShape(self):
-        return (self.CropROIbb[3], self.CropROIbb[2])
+        return (int(self.CropROIbb[3]), int(self.CropROIbb[2]))
         
     def ReadMI(self):
         return self.MIinput.Read(cropROI=self.CropROIbb)
@@ -1791,6 +1859,12 @@ class ROIproc():
     def ROIaverageProduct(self, stack1=None, stack2=None, no_buffer=False, imgs=None, no_boundingbox=False):
         """ ROI average product of images
 
+        Averages are computed image by image (or product by product), as the product of the sparse matrix of
+        the ROI weights (self.ROIweights, see _BuildROIweights()) with the image (in float64): images in the
+        buffer are not copied, and one image-sized float64 array is the only temporary array.
+        A non-finite pixel (NaN, inf) in a ROI gives a non-finite average for that ROI.
+        Averages on ROIs without pixels are NaN.
+
         Parameters
         ----------
         stack1 : list of indexes. Images will be either read by MIinput or retrieved from img_buffer
@@ -1799,8 +1873,11 @@ class ROIproc():
                  - if None: function will return averages of single images (in stack1)
                  - if list: length should be the same as stack1
         no_buffer : if True, avoid reading all images to a buffer, but read images one by one
-                    (dumping them afterwards)
-        imgs : None or 3D array with buffered images. If None, images will be read from MIinput
+                    (dumping them afterwards, except the last ones read, kept in a cache of
+                    ROI_IMAGE_CACHE_BYTES bytes)
+        imgs : None or 3D array with buffered images, cropped to self.CropROIbb (as returned by ReadMI()).
+               If None, images will be read from MIinput
+        no_boundingbox : not used (the weights of the ROI averages only cover the pixels of each ROI)
 
         Returns
         -------
@@ -1808,64 +1885,79 @@ class ROIproc():
         """
         if stack1 is None:
             stack1 = np.arange(self.ImageNumber())
+        stack1 = np.asarray(stack1, dtype=np.int64).reshape(-1)
+        if stack2 is not None:
+            stack2 = np.asarray(stack2, dtype=np.int64).reshape(-1)
+            if len(stack2) != len(stack1):
+                raise ValueError('ROIproc.ROIaverageProduct: stack1 ({0} images) and stack2 ({1} images) '
+                                 'must have the same length'.format(len(stack1), len(stack2)))
         num_ROI = self.CountROIs()
-        if no_boundingbox:
-            use_bb = None
-        else:
-            use_bb = self.ROIboundingBoxes
-            
+        AvgRes = np.empty((len(stack1), num_ROI), dtype=float)
+        if len(stack1) == 0:
+            return AvgRes
+        crop_shape = tuple(int(v) for v in self.GetCroppedShape())
+        if imgs is not None and tuple(np.shape(imgs)[1:]) != crop_shape:
+            raise ValueError('ROIproc.ROIaverageProduct: buffered images have shape {0}, while they must be cropped '
+                             'to the bounding box of the ROIs (ROIproc.CropROIbb), with shape {1}'.format(np.shape(imgs)[1:], crop_shape))
+
         if (self.StackInput() or no_buffer):
-            AvgRes = np.nan*np.ones((len(stack1), num_ROI), dtype=float)
-            for i in range(AvgRes.shape[0]):
-                if stack2 is None:
-                    AvgRes[i], NormList = ROIAverage(self.GetImage(stack1[i], buffer=imgs), self.ROI_masks_crop, boolMask=True, 
-                                                     norm=self.ROI_maskSizes, BoundingBoxes=use_bb)
-                else:
-                    if (stack1[i]==stack2[i]):
-                        AvgRes[i], NormList = ROIAverage(np.square(self.GetImage(stack1[i], buffer=imgs), dtype=np.float64), self.ROI_masks_crop, boolMask=True, 
-                                                         norm=self.ROI_maskSizes, BoundingBoxes=use_bb)
-                    else:
-                        AvgRes[i], NormList = ROIAverage(np.multiply(self.GetImage(stack1[i], buffer=imgs), self.GetImage(stack2[i], buffer=imgs), dtype=np.float64),
-                                                         self.ROI_masks_crop, boolMask=True, norm=self.ROI_maskSizes, BoundingBoxes=use_bb)
-                    if (self.DebugMode):
-                        if (np.any(AvgRes[i]<0)):
-                            min_idx = np.argmin(AvgRes[i])
-                            logger.warning('Negative cross product value (image1: {0}, image2: {1}, ROI{2} avg: {3})'.format(stack1[i], stack2[i], min_idx, 
-                                                                                                                           AvgRes[i][min_idx]))
-                            logger.debug('   >>> Debug output for ROIAverage function:\n'
-                                          + str(ROIAverage(np.multiply(self.GetImage(stack1[i], buffer=imgs), self.GetImage(stack2[i], buffer=imgs), dtype=np.float64), 
-                                                           self.ROI_masks_crop, boolMask=True, norm=self.ROI_maskSizes, BoundingBoxes=use_bb, debug=True)))
+            get_image = self._CachedImageReader(buffer=imgs)
         else:
             if imgs is None:
                 imgs = self.ReadMI()
-            if self.DebugMode:
-                if len(stack1) < 100:
-                    logger.debug('ROIproc.ROIaverageProduct processing buffer with {0} images. First stack ({1} indexes): {2}'.format(len(imgs), len(stack1), stack1))
+            get_image = imgs.__getitem__
+        if self.DebugMode:
+            logger.debug('ROIproc.ROIaverageProduct: {0} images ({1}). stack1: {2}, stack2: {3}'.format(len(stack1),
+                         'read one by one' if (self.StackInput() or no_buffer) else 'buffer of {0} images'.format(len(imgs)),
+                         sf._LogValueStr(stack1), sf._LogValueStr(stack2)))
+
+        weights = self.ROIweights
+        cur_img = np.empty(crop_shape, dtype=np.float64)
+        cur_flat = cur_img.reshape(-1)
+        if stack2 is None:
+            # averages of single images: each distinct image is averaged once
+            img_idxs, res_pos = np.unique(stack1, return_inverse=True)
+            avg_unique = np.empty((len(img_idxs), num_ROI), dtype=float)
+            for k, img_idx in enumerate(img_idxs):
+                np.copyto(cur_img, get_image(img_idx))
+                avg_unique[k] = weights @ cur_flat
+            AvgRes[:] = avg_unique[res_pos.reshape(-1)]
+        else:
+            for i in range(len(stack1)):
+                if stack1[i] == stack2[i]:
+                    np.square(get_image(stack1[i]), out=cur_img, dtype=np.float64)
                 else:
-                    logger.debug('ROIproc.ROIaverageProduct processing buffer with {0} images. First stack ({1} indexes): [{2},{3},...,{4},{5}]'.format(len(imgs), 
-                                                                                                    len(stack1), stack1[0], stack1[1], stack1[-2], stack1[-1]))
-            if stack2 is None:
-                if self.DebugMode:
-                    logger.debug('No second stack: averaging single images')
-                cur_stack = imgs[stack1]
-            elif np.array_equal(stack1, stack2):
-                if self.DebugMode:
-                    logger.debug('Equal stacks provided: averaging squared single images')
-                cur_stack = np.square(imgs[stack1], dtype=np.float64)
-            else:
-                if self.DebugMode:
-                    if len(stack2) < 100:
-                        logger.debug('Second stack ({0} indexes): {1}'.format(len(stack2), stack2))
-                    else:
-                        logger.debug('Second stack ({0} indexes): [{1},{2},...,{3},{4}]'.format(len(stack2), stack2[0], stack2[1], stack2[-2], stack2[-1]))
-                cur_stack = np.multiply(imgs[stack1], imgs[stack2], dtype=np.float64)
-            if self.DebugMode:
-                logger.debug('ROIproc.ROIaverageProduct averaging stack1=' + str(stack1) + ' and stack2=' + str(stack2) + ' in debug mode...')
-                AvgRes, NormList = ROIAverage(cur_stack, self.ROI_masks_crop, boolMask=True, norm=self.ROI_maskSizes, BoundingBoxes=use_bb, debug=True)
-            else:
-                AvgRes, NormList = ROIAverage(cur_stack, self.ROI_masks_crop, boolMask=True, norm=self.ROI_maskSizes, BoundingBoxes=use_bb)
-            
+                    np.multiply(get_image(stack1[i]), get_image(stack2[i]), out=cur_img, dtype=np.float64)
+                AvgRes[i] = weights @ cur_flat
+        AvgRes[:, self.ROIempty] = np.nan
+
+        if self.DebugMode and stack2 is not None:
+            for i, ridx in np.argwhere(AvgRes < 0)[:10]:
+                logger.warning('Negative cross product value (image1: {0}, image2: {1}, ROI{2} avg: {3})'.format(stack1[i], stack2[i], ridx, AvgRes[i, ridx]))
         return AvgRes
+
+    def _CachedImageReader(self, buffer=None):
+        """Function img_idx -> image (cropped to self.CropROIbb, see GetImage()), which keeps the last images read
+        in a cache of at most ROI_IMAGE_CACHE_BYTES bytes (at least 2 images)
+
+        Parameters
+        ----------
+        buffer : None or buffer of images, passed to GetImage()
+        """
+        crop_shape = self.GetCroppedShape()
+        img_bytes = max(1, int(crop_shape[0]) * int(crop_shape[1]) * int(self.MIinput.PixelDepth))
+        max_images = max(2, ROI_IMAGE_CACHE_BYTES // img_bytes)
+        cache = collections.OrderedDict()
+        def _get_image(img_idx):
+            img_idx = int(img_idx)
+            if img_idx in cache:
+                cache.move_to_end(img_idx)
+            else:
+                cache[img_idx] = self.GetImage(img_idx, buffer=buffer)
+                if len(cache) > max_images:
+                    cache.popitem(last=False)
+            return cache[img_idx]
+        return _get_image
     
     def CalcCorrelation(self, t1, t2, d0corr=True):
         '''
@@ -1957,13 +2049,23 @@ class ROIproc():
                 ROIavgs_best[idx] /= self.GetExptimes(corr=CorrExptime)[BestExptime_Idx[idx]]
         return ROIavgs_best, BestExptime_Idx
                              
-    def doSLS(self, saveFolder, buf_images=None, no_buffer=False, force_calc=True, norm_PDdata=True, CorrExptime=True, 
+    def _LogStep(self, folder, method, params=None):
+        """Context manager logging an analysis step in the analysis log of folder (see SharedFunctions.LogAnalysisStep()),
+        named after the class of the object (e.g. 'SALS.doDLS' for a SALS object). Nothing is logged if folder is None"""
+        if folder is None:
+            return contextlib.nullcontext()
+        return sf.LogAnalysisStep(folder, type(self).__name__ + '.' + method, params)
+
+    def doSLS(self, saveFolder, buf_images=None, no_buffer=False, force_calc=True, norm_PDdata=True, CorrExptime=True,
               corr_bkg=True, opt_resc_trans=False, export_config=True, export_configparams=None, verbose=0):
         """ Run SLS analysis: compute average intensity, eventually choosing best exposure time for each ROI
-        
+
+        The step is logged, with its run time, in the analysis log of saveFolder (analysis_log.txt,
+        see SharedFunctions.LogAnalysisStep()), unless saveFolder is None
+
         Parameters
         ----------
-        - saveFolder  : folder path, to save analysis output. 
+        - saveFolder  : folder path, to save analysis output.
                         If None, no output will be saved
         - buf_images  : 3D array, buffer with images to be processed. If None, images will be loaded
         - no_buffer   : bool, used only if buf_images is None. If False, the entire image stack will be read in a buffer at once.
@@ -1975,7 +2077,7 @@ class ROIproc():
         - opt_resc_trans : bool. If correcting for the optical background, choose if to account for it at 100%
                         or to rescale its contribution based on the transmitted intensity
         - CorrExptime : bool. If False, disable exposure time correction even if a correcting factor (self.ExpTimeCorrFactor) is specified
-        
+
         Returns
         -------
         - ROIavgs_allExp  : 3D array. Element [i,j,k] is the average of j-th exposure time in i-th exposure time sweep, averaged on k-th ROI
@@ -1984,7 +2086,18 @@ class ROIproc():
         - BestExptime_Idx : 2D array (int). Element [i,j] is the index of the optimum exposure time for j-th ROI
         - buf_images      : 3D array. Buffer of images eventually read during the analysis
         """
-        
+        log_params = {'n_images': self.ImageNumber(), 'n_ROIs': self.CountROIs(), 'n_exptimes': self.NumExpTimes(),
+                      'no_buffer': no_buffer, 'force_calc': force_calc, 'norm_PDdata': norm_PDdata,
+                      'CorrExptime': CorrExptime, 'corr_bkg': corr_bkg, 'opt_resc_trans': opt_resc_trans}
+        with self._LogStep(saveFolder, 'doSLS', log_params):
+            return self._doSLS(saveFolder, buf_images=buf_images, no_buffer=no_buffer, force_calc=force_calc, norm_PDdata=norm_PDdata,
+                               CorrExptime=CorrExptime, corr_bkg=corr_bkg, opt_resc_trans=opt_resc_trans, export_config=export_config,
+                               export_configparams=export_configparams, verbose=verbose)
+
+    def _doSLS(self, saveFolder, buf_images=None, no_buffer=False, force_calc=True, norm_PDdata=True, CorrExptime=True,
+               corr_bkg=True, opt_resc_trans=False, export_config=True, export_configparams=None, verbose=0):
+        """ SLS analysis: see doSLS() (which logs it in the analysis log) """
+
         if saveFolder is not None:
             sf.CheckCreateFolder(saveFolder)
             self.LastSaveFolder = saveFolder
@@ -2150,12 +2263,30 @@ class ROIproc():
                                 if N>0, average correlation timetraces on windows of N datapoints, 
                                 to obtain (self.NumTimes() / N) g2-1 curves per ROI
         g2m1_reterr :           bool. True to return standard deviation of correlation curves averaged to produce g2-1
+
+        The analysis is logged, with its run time, in the analysis log of saveFolder (analysis_log.txt, see
+        SharedFunctions.LogAnalysisStep()), together with the SLS and g2-1 steps it runs. Its detailed progress
+        is written in DLS_log.txt (self.out_names['DLS_log']), in the same folder
         """
-        
+        log_params = {'n_images': self.ImageNumber(), 'n_ROIs': self.CountROIs(), 'n_exptimes': self.NumExpTimes(),
+                      'lagtimes': lagtimes, 'reftimes': reftimes, 'no_buffer': no_buffer, 'drift_corr': drift_corr,
+                      'save_transposed': save_transposed, 'include_negative_lags': include_negative_lags}
+        with self._LogStep(saveFolder, 'doDLS', log_params):
+            return self._doDLS(saveFolder, lagtimes, reftimes=reftimes, no_buffer=no_buffer, drift_corr=drift_corr,
+                               drift_method=drift_method, force_SLS=force_SLS, save_transposed=save_transposed,
+                               export_configparams=export_configparams, include_negative_lags=include_negative_lags,
+                               skip_avg_g2m1=skip_avg_g2m1, g2m1_averageN=g2m1_averageN, g2m1_reterr=g2m1_reterr)
+
+    def _doDLS(self, saveFolder, lagtimes, reftimes='all', no_buffer=False, drift_corr=0, drift_method='paraboloid',
+               force_SLS=True, save_transposed=False, export_configparams=None, include_negative_lags=False,
+               skip_avg_g2m1=False, g2m1_averageN=None, g2m1_reterr=False):
+        """ SLS/DLS analysis: see doDLS() (which logs it in the analysis log) """
+
         sf.CheckCreateFolder(saveFolder)
         self.LastSaveFolder = saveFolder
-        fout = open(os.path.join(saveFolder, 'analysis_log.txt'), 'w')
-            
+        # detailed log of the analysis (analysis_log.txt is the log of the analysis steps, see doDLS())
+        fout = open(os.path.join(saveFolder, self.out_names['DLS_log']), 'w')
+
         if reftimes=='all':
             DLS_reftimes = np.arange(self.NumTimes())
             if include_negative_lags:
@@ -2204,7 +2335,7 @@ class ROIproc():
                 if cur_valid_ROI is None:
                     ValidROI[ridx] = False
                     sf.LogWrite('ROIproc.doDLS() error: ROI {0} (bounding box: {1}) incompatible with search range {2} '.format(ridx, self.ROIboundingBoxes[ridx], search_range) +\
-                                'in image of cropped shape {0} (Original shape: {1}, bounding box margin: {2}). Did you forget to call ROIproc.UpdateBBmargin()?'.format(self.GetCroppedShape(), self.MIinput.ImageShape(), self.BoundingBoxMargin), 
+                                'in image of cropped shape {0} (Original shape: {1}, bounding box margin: {2}). Did you forget to call ROIproc.UpdateBBmargin()?'.format(self.GetCroppedShape(), [int(s) for s in self.MIinput.ImageShape()], self.BoundingBoxMargin), 
                                 fLog=fout, logLevel=logging.ERROR, add_prefix='\n'+sf.TimeStr()+' | ERROR: ')
                     search_ROIs.append(self.ROIboundingBoxes[ridx])
                 else:
@@ -2212,7 +2343,7 @@ class ROIproc():
                         count_ROImodif += 1
                         if self.log_verbose > 0:
                             sf.LogWrite('ROIproc.doDLS() error: ROI {0} (bounding box: {1}) has to be shrunk to {2} to accommodate search range {3} '.format(ridx, self.ROIboundingBoxes[ridx], cur_valid_ROI, search_range) +\
-                                        'in image of cropped shape {0} (Original shape: {1}, bounding box margin: {2})'.format(self.GetCroppedShape(), self.MIinput.ImageShape(), self.BoundingBoxMargin), 
+                                        'in image of cropped shape {0} (Original shape: {1}, bounding box margin: {2})'.format(self.GetCroppedShape(), [int(s) for s in self.MIinput.ImageShape()], self.BoundingBoxMargin), 
                                         fLog=fout, logLevel=logging.WARNING, add_prefix='\n'+sf.TimeStr()+' | WARNING: ')
                     search_ROIs.append(cur_valid_ROI)
             if self.log_verbose > 1:
@@ -2374,7 +2505,8 @@ class ROIproc():
                                                                                                     cur_lagidx[lidx], cur_lagtimes[lidx], cur_stack2[lidx]), 
                                                 fLog=fout, logLevel=logging.DEBUG, add_prefix='\n'+sf.TimeStr()+' | DEBUG: ')
                                 if cur_lagtimes[lidx]==0:
-                                    cI[:,ref_tidx,cur_lagidx[lidx]] = all_d0[:,ref_tidx]
+                                    # all_d0 has one column per time (not per reference time of DLS_reftimes)
+                                    cI[:,ref_tidx,cur_lagidx[lidx]] = all_d0[:,DLS_reftimes[ref_tidx]]
                                 else:
                                     # 'classic' cI formula
                                     if self.DebugMode or self.log_verbose > 2:
@@ -2454,7 +2586,19 @@ class ROIproc():
     def AverageG2M1(self, folder_path, avg_interval=None, search_prefix=['cI_','cIcr_','dx_','dy_'], save_prefix=['g2m1','g2m1cr','avgdx','avgdy'], save_stderr=False, sharp_bound=False, lag_tolerance=None, lag_tolerance_isrelative=None):
         """
         Loads cI-like files from folder and average correlations with equal time delays to obtain g2-1 curves
+
+        The step is logged, with its run time, in the analysis log of folder_path (analysis_log.txt,
+        see SharedFunctions.LogAnalysisStep())
         """
+        log_params = {'avg_interval': avg_interval, 'search_prefix': search_prefix, 'save_stderr': save_stderr,
+                      'sharp_bound': sharp_bound}
+        with self._LogStep(folder_path, 'AverageG2M1', log_params):
+            self._AverageG2M1(folder_path, avg_interval=avg_interval, search_prefix=search_prefix, save_prefix=save_prefix,
+                              save_stderr=save_stderr, sharp_bound=sharp_bound, lag_tolerance=lag_tolerance,
+                              lag_tolerance_isrelative=lag_tolerance_isrelative)
+
+    def _AverageG2M1(self, folder_path, avg_interval=None, search_prefix=['cI_','cIcr_','dx_','dy_'], save_prefix=['g2m1','g2m1cr','avgdx','avgdy'], save_stderr=False, sharp_bound=False, lag_tolerance=None, lag_tolerance_isrelative=None):
+        """ g2-1 curves from cI-like files: see AverageG2M1() (which logs it in the analysis log) """
 
         if lag_tolerance is None:
             lag_tolerance = self.dt_tolerance

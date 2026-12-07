@@ -1,6 +1,5 @@
 import os
 import numpy as np
-import sys
 import struct
 import collections
 import logging
@@ -17,10 +16,60 @@ logger = logging.getLogger(__name__)
 _data_depth = {'b':1, 'B':1, '?':1, 'h':2, 'H':2, 'i':4, 'I':4, 'f':4, 'd':8}
 _data_types = {'b':np.int8, 'B':np.uint8, '?':bool, 'h':np.int16, 'H':np.uint16, 'i':np.int32, 'I':np.uint32, 'f':np.float32, 'd':np.float64}
 
+# Arrays are converted to the pixel format and written to disk in chunks of at most this size (bytes),
+# so that writing never makes a full-size copy of the array
+WRITE_CHUNK_BYTES = 64 * 1024**2
+
 
 def _native_dtype(px_format, endian=''):
     """numpy dtype of the pixels stored with given format and endianness ('', '<', '>')"""
     return np.dtype(_data_types[px_format]).newbyteorder(endian if endian else '=')
+
+
+def _map_file(fname):
+    """Read-only np.memmap (uint8) of a whole file. Raises IOError if the file is empty
+
+    The file is released when the returned array, and every array using it as buffer, are deleted"""
+    if os.path.getsize(fname) == 0:
+        raise IOError('MI file read error: file {0} is empty'.format(fname))
+    return np.memmap(fname, dtype=np.uint8, mode='r')
+
+
+def _write_array(fh, data, px_format, max_chunk_elems=None):
+    """Writes an array to an open binary file, cast to the pixel type of px_format (native byte order), in C order
+
+    The array is cast and written in chunks of at most WRITE_CHUNK_BYTES (and max_chunk_elems elements):
+    the bytes written are those of np.asarray(data).ravel().astype(_data_types[px_format]).tobytes(),
+    without full-size copies of the array.
+
+    Parameters
+    ----------
+    fh : binary file handle, open for writing
+    data : array-like
+    px_format : pixel format (see _data_types)
+    max_chunk_elems : None, or maximum number of elements per chunk
+    """
+    data = np.asarray(data)
+    if data.ndim == 0:
+        data = data.reshape(1)
+    out_dtype = np.dtype(_data_types[px_format])
+    chunk_elems = max(1, WRITE_CHUNK_BYTES // max(out_dtype.itemsize, data.itemsize, 1))
+    if max_chunk_elems is not None:
+        chunk_elems = max(1, min(chunk_elems, int(max_chunk_elems)))
+    if data.flags.c_contiguous:
+        flat = data.reshape(-1)
+        chunks = (flat[i:i+chunk_elems] for i in range(0, flat.size, chunk_elems))
+    else:
+        # chunks of the first axis (views): each one is made contiguous on its own
+        row_elems = max(1, int(np.prod(data.shape[1:])))
+        rows = max(1, chunk_elems // row_elems)
+        chunks = (data[i:i+rows] for i in range(0, data.shape[0], rows))
+    for chunk in chunks:
+        # values that do not fit in out_dtype were reported before writing (CheckCastOverflow()):
+        # no second warning from NumPy
+        with np.errstate(over='ignore', invalid='ignore'):
+            block = chunk.astype(out_dtype, order='C', copy=False)
+        fh.write(memoryview(block).cast('B'))
 
 
 def _warn_integer_pixels(px_format, stacklevel=4):
@@ -253,17 +302,17 @@ def WriteBinary(fname, data, data_format, hdr_list=None):
     px_format : char with pixel format (see _data_types)
     hdr_list : list with data to be written at the beginning of the binary file
     """
-    fwrite = open(fname, 'wb')
-    if (hdr_list is not None):
-        buf = bytes()
-        logger.debug('writing {0} elements to binary header'.format(len(hdr_list)))
-        for elem in hdr_list:
-            buf += struct.pack(elem)
-        fwrite.write(buf)
-    sf.CheckCastOverflow(data, _data_types[data_format],
-                         context='MIfile.WriteBinary({0}, px_format={1})'.format(os.path.basename(str(fname)), data_format))
-    fwrite.write(np.asarray(data).ravel().astype(_data_types[data_format]).tobytes())
-    fwrite.close()
+    data = np.asarray(data)
+    with open(fname, 'wb') as fwrite:
+        if (hdr_list is not None):
+            buf = bytes()
+            logger.debug('writing {0} elements to binary header'.format(len(hdr_list)))
+            for elem in hdr_list:
+                buf += struct.pack(elem)
+            fwrite.write(buf)
+        sf.CheckCastOverflow(data, _data_types[data_format],
+                             context='MIfile.WriteBinary({0}, px_format={1})'.format(os.path.basename(str(fname)), data_format))
+        _write_array(fwrite, data, data_format)
 
 def GetMetadataKeys():
     return ['filename', 'hdr_len', 'gap_bytes', 'shape', 'px_format', 'endian', 'fps', 'px_size']
@@ -332,7 +381,9 @@ class MIfile():
         self.FileName = FileName
         self.ReadFileHandle = None
         self.WriteFileHandle = None
-        self.debugMode = True
+        # if True, every read checks that it starts within the file (CountBytes()). Reads past the end
+        # of the file raise IOError anyway
+        self.debugMode = False
         logger.debug('MIfile object created with filename ' + str(FileName))
         if (MetaData is None and FileName is not None):
             MetaData = os.path.splitext(FileName)[0] + '_metadata.ini'
@@ -394,14 +445,44 @@ class MIfile():
         if (zRange[2] == 1 and cropROI is None and self.gapBytes==0):
             res_3D = self.GetStack(start_idx=zRange[0], imgs_num=zRange[1]-zRange[0])
         else:
-            res_3D = []
-            for img_idx in range(zRange[0], zRange[1], zRange[2]):
-                res_3D.append(self.GetImage(img_idx=img_idx, cropROI=cropROI))
-            res_3D = np.asarray(res_3D)
+            # output allocated once, filled image by image
+            z_list = range(int(zRange[0]), int(zRange[1]), int(zRange[2]))
+            roi = [int(v) for v in self.ValidateROI(cropROI, replaceNone=True)]
+            res_3D = np.empty((len(z_list), roi[3], roi[2]), dtype=_native_dtype(self.PixelFormat, self.Endianness))
+            band = None
+            if roi[2] != int(self.ImgWidth):
+                # buffer for the full-width rows containing the ROI
+                band = np.empty((roi[3], int(self.ImgWidth)), dtype=res_3D.dtype)
+            for k, img_idx in enumerate(z_list):
+                self._read_roi_into(img_idx, roi, res_3D[k], band)
         if (closeAfter):
             self.Close()
         return res_3D
-    
+
+    def _read_roi_into(self, img_idx, roi, out, band=None):
+        """Reads a ROI of one image into the C-contiguous 2D array out (shape [roi[3], roi[2]])
+
+        The full-width rows containing the ROI are read at once (one seek and one read):
+        directly into out if the ROI spans the whole image width, otherwise into band
+        (2D array [roi[3], ImageWidth()], allocated if None), whose columns are then copied into out.
+
+        Parameters
+        ----------
+        img_idx : image index (non-negative)
+        roi : validated ROI [topleftx, toplefty, width, height] (ints)
+        out : C-contiguous 2D array with the pixel dtype of the MIfile
+        band : None or buffer for the full-width rows
+        """
+        seek_pos = self._get_offset(img_idx=img_idx, row_idx=roi[1], col_idx=0)
+        if roi[2] == int(self.ImgWidth):
+            self._read_pixels_into(out, seek_pos)
+        else:
+            if band is None:
+                band = np.empty((roi[3], int(self.ImgWidth)), dtype=out.dtype)
+            self._read_pixels_into(band, seek_pos)
+            out[...] = band[:, roi[0]:roi[0]+roi[2]]
+        return out
+
     def GetImage(self, img_idx, cropROI=None, buffer=None, buf_indexes=None, buffer_crop=True):
         """Read single image from MIfile
         
@@ -430,14 +511,10 @@ class MIfile():
         else:
             cropROI = self.ValidateROI(cropROI)
             if (idx_in_buffer is None):
-                if (cropROI[0]==0 and cropROI[2]==self.ImgWidth):
-                    res_arr = self._read_pixels(px_num=cropROI[2]*cropROI[3], seek_pos=self._get_offset(img_idx=img_idx, row_idx=cropROI[1], col_idx=cropROI[0]))
-                    return res_arr.reshape(cropROI[3], cropROI[2])
-                else:
-                    res = []
-                    for row_idx in range(cropROI[1],cropROI[1]+cropROI[3]):
-                        res.append(self._read_pixels(px_num=cropROI[2], seek_pos=self._get_offset(img_idx=img_idx, row_idx=row_idx, col_idx=cropROI[0])))
-                    return np.asarray(res)
+                # the full-width rows of the ROI are read at once, then the columns of the ROI are selected
+                roi = [int(v) for v in cropROI]
+                res_arr = np.empty((roi[3], roi[2]), dtype=_native_dtype(self.PixelFormat, self.Endianness))
+                return self._read_roi_into(img_idx, roi, res_arr)
             else:
                 if (buffer_crop):
                     return buffer[idx_in_buffer][cropROI[1]:cropROI[1]+cropROI[3],cropROI[0]:cropROI[0]+cropROI[2]]
@@ -505,15 +582,16 @@ class MIfile():
         If only one pixel was asked, single 1D array
         Otherwise, 2D array, one row per pixel
         """
-        list_z = list(range(*self.Validate_zRange(zRange)))
+        list_z = np.arange(*[int(v) for v in self.Validate_zRange(zRange)])
         if (type(pxLocs[0]) not in [list, tuple, np.ndarray]):
             pxLocs = [pxLocs]
         res = np.empty((len(pxLocs), len(list_z)))
-        for zidx in range(len(list_z)):
-            for pidx in range(len(pxLocs)):
-                # [0]: _read_pixels returns an array, which cannot be assigned to one element (NumPy 2.5)
-                res[pidx,zidx] = self._read_pixels(px_num=1, seek_pos=self._get_offset(img_idx=list_z[zidx],\
-                   row_idx=pxLocs[pidx][0], col_idx=pxLocs[pidx][1]))[0]
+        if len(list_z) > 0:
+            # the file is mapped in memory: only the pages holding the requested pixels are read
+            px_idx = self._pixel_index([loc[0] for loc in pxLocs], [loc[1] for loc in pxLocs])
+            pixels = self._map_pixels()
+            res[:] = pixels[list_z[:, None], px_idx[None, :]].T
+            del pixels
         if (len(pxLocs) == 1):
             return res.flatten()
         else:
@@ -571,23 +649,23 @@ class MIfile():
     
     def WriteData(self, data_arr, closeAfter=True, appendMode=False):
         """Write data to file
+
+        Data are written in C order, cast to the pixel format of the MIfile (native byte order).
+        The conversion is done in chunks of at most WRITE_CHUNK_BYTES bytes and MaxBufferSize elements,
+        without full-size copies of data_arr
+
+        Parameters
+        ----------
+        data_arr : array-like (e.g. 3D array [image, row, column])
+        closeAfter : if True, close the file after writing (otherwise, flush it)
+        appendMode : if the file is not open yet, open it for appending instead of overwriting it
         """
+        data_arr = np.asarray(data_arr)
         sf.CheckCastOverflow(data_arr, _data_types[self.PixelFormat],
                              context='MIfile.WriteData({0}, px_format={1})'.format(os.path.basename(str(self.FileName)), self.PixelFormat))
         self.OpenForWriting(appendMode=appendMode)
-        nelems = sf.IterableShape(data_arr)
-        if (nelems > self.MaxBufferSize):
-            logger.info('MIfile.WriteData: writing large array ({0} elements) in bunches of {1}'.format(nelems, self.MaxBufferSize))
-            for i in range(0, nelems, np.uint64(self.MaxBufferSize)):
-                j = np.uint64(min(i+self.MaxBufferSize, nelems))
-                self.WriteFileHandle.write(self._imgs_to_bytes(data_arr.flat[i:j], self.PixelFormat, do_flatten=True))
-                logger.debug('MIfile.WriteData: x-sections {0}-{1} out of {2} written to file'.format(i, j, nelems))
-        else:
-            self.WriteFileHandle.write(self._imgs_to_bytes(data_arr, self.PixelFormat, do_flatten=True))
-        if isinstance(data_arr, np.ndarray):
-            logger.debug('ndarray of shape ' + str(data_arr.shape) + ' successfully written to MIfile ' + str(self.FileName))
-        else:
-            logger.debug('non-ndarray of size ' + str(sys.getsizeof(data_arr)) + ' successfully written to MIfile ' + str(self.FileName))
+        _write_array(self.WriteFileHandle, data_arr, self.PixelFormat, max_chunk_elems=self.MaxBufferSize)
+        logger.debug('ndarray of shape ' + str(data_arr.shape) + ' successfully written to MIfile ' + str(self.FileName))
         if (closeAfter):
             self.Close(write=True, read=False)
             logger.debug('MIfile ' + str(self.FileName) + ' closing after writing')
@@ -642,7 +720,8 @@ class MIfile():
     def ImageWidth(self):
         return self.ImgWidth
     def CountBytes(self):
-        return np.uint64(self.hdrSize + self.ImgNumber * self.PxPerImg * self.PixelDepth + (self.ImgNumber - 1) * self.gapBytes)
+        n_img = int(self.ImgNumber)
+        return np.uint64(int(self.hdrSize) + n_img * int(self.PxPerImg) * int(self.PixelDepth) + max(n_img - 1, 0) * int(self.gapBytes))
     def GetShape(self):
         return np.asarray(self.Shape.copy())
     def HeaderSize(self):
@@ -722,9 +801,70 @@ class MIfile():
         img_idx : image index (first image is #0)
         row_idx : row index (top row is #0)
         col_idx : column index (left column is #0)
+
+        Returns
+        -------
+        offset in bytes from the beginning of the file (Python int: exact, whatever the size of the file)
         """
-        return self.hdrSize + (img_idx * self.PxPerImg + row_idx * self.ImgWidth + col_idx) * self.PixelDepth + img_idx * self.gapBytes
-    
+        img_idx = int(img_idx)
+        return int(self.hdrSize) + (img_idx * int(self.PxPerImg) + int(row_idx) * int(self.ImgWidth) + int(col_idx)) * int(self.PixelDepth)\
+               + img_idx * int(self.gapBytes)
+
+    def _pixel_index(self, rows, cols):
+        """Index of pixels (row, col) in a flattened image (row * ImageWidth() + col), as an int64 array
+
+        Raises IndexError if a pixel is out of the image
+        """
+        rows, cols = np.asarray(rows, dtype=np.int64), np.asarray(cols, dtype=np.int64)
+        height, width = int(self.ImgHeight), int(self.ImgWidth)
+        if np.any((rows < 0) | (rows >= height) | (cols < 0) | (cols >= width)):
+            raise IndexError('MIfile {0}: pixel locations out of the image ({1} rows x {2} columns)'.format(self.FileName, height, width))
+        return rows * width + cols
+
+    def _map_pixels(self, file_map=None):
+        """Read-only array [image, pixel] (pixel = row * ImageWidth() + col) of the pixels of the file, mapped in memory
+
+        Nothing is read until elements are accessed (e.g. by fancy indexing): then only the pages holding them are read.
+        Header, gaps between images and endianness are taken into account. The file is released when the array
+        (and every view of it) is deleted.
+
+        Parameters
+        ----------
+        file_map : None, or np.memmap (uint8, read-only) of the whole file, e.g. to share one mapping between
+                   the MIfiles of a stack saved in one merged file. If None, the file of this MIfile is mapped
+
+        Returns
+        -------
+        2D array with shape [ImageNumber(), ImageHeight()*ImageWidth()] and the pixel dtype of the MIfile
+
+        Raises IOError if the file is shorter than its metadata say
+        """
+        n_img, px_per_img, depth = int(self.ImgNumber), int(self.PxPerImg), int(self.PixelDepth)
+        hdr, gap = int(self.hdrSize), int(self.gapBytes)
+        img_stride = px_per_img * depth + gap
+        needed = hdr + max(n_img * img_stride - gap, 0)
+        fname = self.ReadingFileName if (self.IsOpenReading() and hasattr(self, 'ReadingFileName')) else self.FileName
+        if file_map is None:
+            file_map = _map_file(fname)
+        if file_map.size < needed:
+            raise IOError('MI file read error: file {0} has {1} bytes, {2} expected'.format(fname, file_map.size, needed))
+        return np.ndarray(shape=(n_img, px_per_img), dtype=_native_dtype(self.PixelFormat, self.Endianness),
+                          buffer=file_map, offset=hdr, strides=(img_stride, depth))
+
+    def _read_pixels_into(self, out, seek_pos):
+        """Read pixels from the file into the C-contiguous array out (as many as out.size), from offset seek_pos (bytes)"""
+        seek_pos = int(seek_pos)
+        if self.debugMode and not (seek_pos >= 0 and seek_pos < self.CountBytes()):
+            raise IOError('Invalid seek posision: {0}'.format(seek_pos))
+        self.ReadFileHandle.seek(seek_pos)
+        bytes_to_read = out.size * int(self.PixelDepth)
+        bytes_read = self.ReadFileHandle.readinto(memoryview(out).cast('B'))
+        if bytes_read < bytes_to_read:
+            raise IOError('MI file read error: EOF encountered when reading image stack starting from seek offset ' + str(seek_pos) +\
+                          ': ' + str(bytes_read) + ' instead of ' + str(bytes_to_read) + ' bytes (' + str(out.size) +\
+                          ' pixels) returned from file ' + str(self.ReadingFileName))
+        return out
+
     def _read_pixels(self, px_num=1, seek_pos=None):
         """Read given number of contiguous pixels from MIfile
         
@@ -738,36 +878,11 @@ class MIfile():
         -------
         1D numpy array of pixel values
         """
-        if (seek_pos is not None):
-            if self.debugMode:
-                if (seek_pos >= 0 and seek_pos < self.CountBytes()):
-                    seek_res = self.ReadFileHandle.seek(int(seek_pos))
-                else:
-                    raise IOError('Invalid seek posision: {0}'.format(seek_pos))
-            else:
-                # int(): offsets mixing np.uint64 and int are computed as float64
-                self.ReadFileHandle.seek(int(seek_pos))
-        px_num = int(px_num)
-        bytes_to_read = px_num * int(self.PixelDepth)
         # Read directly into an array with the native pixel type (e.g. uint8 for 8-bit images)
-        res = np.empty(px_num, dtype=_native_dtype(self.PixelFormat, self.Endianness))
-        bytes_read = self.ReadFileHandle.readinto(memoryview(res).cast('B'))
-        if bytes_read < bytes_to_read:
-            raise IOError('MI file read error: EOF encountered when reading image stack starting from seek offset ' + str(seek_pos) +\
-                          ': ' + str(bytes_read) + ' instead of ' + str(bytes_to_read) + ' bytes (' + str(px_num) +\
-                          ' pixels) returned from file ' + str(self.ReadingFileName))
-        return res
-    
-    def _imgs_to_bytes(self, data, data_format, do_flatten=True):
-        # Same bytes as struct.pack with native byte order, but without a Python object per pixel
-        data = np.asarray(data)
-        if do_flatten:
-            data = data.ravel()
-        return data.astype(_data_types[data_format]).tobytes()
-
-        # same native-endian bytes as struct.pack(fmt, *data), without one Python object per element
-        #return np.asarray(data).astype(_data_types[data_format], copy=False).tobytes()
-
+        res = np.empty(int(px_num), dtype=_native_dtype(self.PixelFormat, self.Endianness))
+        if (seek_pos is None):
+            seek_pos = self.ReadFileHandle.tell()
+        return self._read_pixels_into(res, seek_pos)
 
     def _read_frame_rows(self, fh, img_idx, row0, nrows):
         """Read nrows full-width rows of one image, starting from row0, as a 2D array

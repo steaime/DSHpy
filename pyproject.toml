@@ -30,13 +30,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# RateMaps.MCsamplePixel(), RateMaps.RefineMC()
-mcmc = ["emcee", "pandas"]
 # PostProcFunctions: astropy convolution, DownsampleImage()
 postproc = ["astropy", "scikit-image"]
 # DLSfuncs: CONTIN-like inversion
 dls = ["cvxpy"]
-all = ["emcee", "pandas", "astropy", "scikit-image", "cvxpy"]
+all = ["astropy", "scikit-image", "cvxpy"]
 test = ["pytest"]
 
 [project.scripts]

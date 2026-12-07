@@ -11,7 +11,7 @@ from DSH import Config, CorrMaps, Kernel, MIfile, SALS
 from DSH import serial_SALSanalysis, serial_corrmap_calc
 
 # dsh-corrmaps flags that skip all the steps of the 'input_N' sections
-SKIP_INPUT_STEPS = ['-skip_cmap', '-skip_vmap', '-skip_vmap_assemble', '-skip_displ', '-skip_grad']
+SKIP_INPUT_STEPS = ['-skip_cmap', '-skip_vmap', '-skip_displ', '-skip_grad']
 
 
 def test_cli_modules_expose_main():
@@ -74,20 +74,56 @@ def test_sals_cli_minimal_config(tmp_path, monkeypatch, write_mifile, rng, omitt
                                rtol=1e-6)
 
 
-def test_corrmaps_cli_nonaff_only_logs_to_its_folder(tmp_path, monkeypatch):
-    """Regression: the non-affine step wrote its log to `out_folder`, which is only set by the
-    'input_N' sections: with those steps skipped, main() crashed with UnboundLocalError."""
+def test_corrmaps_cli_ratio_only_logs_to_its_folder(tmp_path, monkeypatch):
+    """Regression: the ratio step (non-affine step, up to version 1.1) wrote its log to `out_folder`, which
+    is only set by the 'input_N' sections: with those steps skipped, main() crashed with UnboundLocalError."""
     cfg = tmp_path / 'cfg.ini'
     cfg.write_text('[global]\nroot = ' + str(tmp_path) + '\n\n'
-                   '[nonaff_0]\nout_folder = naff\ncmaps_fw_folder = fw\ncmaps_bk_folder = bk\n')
+                   '[ratio_0]\nout_folder = ratio\ncmaps_1_folder = c1\ncmaps_2_folder = c2\n')
     monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-silent'] + SKIP_INPUT_STEPS)
     root = logging.getLogger()
     n_handlers, level = len(root.handlers), root.level
     with pytest.raises(OSError, match='not found'):  # there are no correlation maps to load
         serial_corrmap_calc.main()
-    assert 'NonAffMaps' in (tmp_path / 'naff' / 'DSH.log').read_text()
+    assert 'RatioMaps' in (tmp_path / 'ratio' / 'DSH.log').read_text()
     assert len(root.handlers) == n_handlers
     assert root.level == level
+
+
+def test_corrmaps_cli_ratio_maps(tmp_path, monkeypatch, write_mifile, speckle_stack):
+    """dsh-corrmaps computes correlation maps ('input_N' sections), then the ratio maps of each 'ratio_N' section,
+    with the options of [ratiomap_parameters]; -skip_ratio skips them"""
+    meta = {'hdr_len': 0, 'shape': [5, 20, 24], 'px_format': 'f', 'fps': 1.0, 'px_size': 1.0}
+    write_mifile(speckle_stack(n_img=5, shape=(20, 24)).astype(np.float32), name='images')
+    Config.ExportDict(meta, str(tmp_path / 'images_metadata.ini'), section_name='MIfile')
+    cfg = tmp_path / 'cfg.ini'
+    cfg.write_text('[global]\nroot = ' + str(tmp_path) + '\n'
+                   "kernel_specs = {'type':'Gauss','sigma':1.0,'cutoff':2,'padding':1}\n"
+                   'lag_list = [1, 2]\n\n'
+                   '[ratiomap_parameters]\nq_values = [1.0, 2.0]\nlag_range = [2, -1]\ntransform_matrix = [1, 0, 0, -1]\n'
+                   "transform_offset = [0, 23]\nsmooth_kernel = {'type':'Flat','size_xy':1,'size_z':1}\n\n"
+                   '[input_1]\nmi_file = images.dat\nmeta_file = images_metadata.ini\nout_folder = c1\n\n'
+                   '[ratio_0]\ncmaps_1_folder = c1\ncmaps_2_folder = c1\nout_folder = ratio\n')
+    monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-silent', '-skip_ratio'] + SKIP_INPUT_STEPS[1:])
+    serial_corrmap_calc.main()
+    assert (tmp_path / 'c1' / 'CorrMap_d0002.dat').is_file()
+    assert not (tmp_path / 'ratio').exists()
+    monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-silent'] + SKIP_INPUT_STEPS)
+    serial_corrmap_calc.main()
+    out = tmp_path / 'ratio'
+    assert sorted(f for f in os.listdir(out) if f.endswith('.dat')) == ['RatioMap_d0002.dat']
+    conf = Config.Config(str(out / 'RatioMapsConfig.ini'))
+    assert conf.Get('ratiomap_parameters', 'transform_matrix', None, float) == [1, 0, 0, -1]
+    assert conf.Get('ratiomap_parameters', 'smooth_kernel')['type'] == 'Flat'
+    # maps 2 are maps 1 flipped along x: the ratio maps are antisymmetric along x
+    res = MIfile.MIfile(str(out / 'RatioMap_d0002.dat'), conf.ToDict(section='ratiomap_metadata')).Read()
+    assert res.shape == (5, 20, 24)
+    # (with lag 2, the last 2 frames are NaN, and the smoothing in time spreads them to one more frame;
+    # correlations of independent speckle images can be negative: their logarithm is NaN)
+    assert np.all(np.isnan(res[2:]))
+    valid = np.isfinite(res) & np.isfinite(res[:, :, ::-1])
+    assert valid.sum() > 300
+    np.testing.assert_allclose(res[valid], -res[:, :, ::-1][valid], rtol=1e-4, atol=1e-5)
 
 
 def test_corrmaps_cli_computes_correlation_maps(tmp_path, monkeypatch, write_mifile, speckle_stack):
@@ -103,7 +139,7 @@ def test_corrmaps_cli_computes_correlation_maps(tmp_path, monkeypatch, write_mif
                    "kernel_specs = {'type':'Gauss','sigma':1.0,'cutoff':2,'padding':1}\n"
                    'lag_list = [1, 2]\n\n'
                    '[input_1]\nmi_file = images.dat\nmeta_file = images_metadata.ini\nout_folder = cli\n')
-    monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-silent', '-skip_naff'] + SKIP_INPUT_STEPS[1:])
+    monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-silent', '-skip_ratio'] + SKIP_INPUT_STEPS[1:])
     serial_corrmap_calc.main()
     ker = Kernel.Kernel()
     ker.Initialize((5, 5), 'Gauss', {'sigma': 1.0}, padding=True)
@@ -147,8 +183,8 @@ def test_default_config_files_are_installed():
 
 @pytest.mark.parametrize('n_proc', [1, 2])
 def test_corrmaps_cli_rate_maps(tmp_path, monkeypatch, write_mifile, speckle_stack, n_proc):
-    """dsh-corrmaps computes correlation maps, rate maps (in parallel with n_proc > 1: ComputeMultiproc(),
-    then AssembleMultiproc()), displacements and gradients, with the options of [ratemap_parameters]."""
+    """dsh-corrmaps computes correlation maps, rate maps (in parallel with n_proc > 1: ComputeMultiproc()),
+    displacements and gradients, with the options of [ratemap_parameters]."""
     meta = {'hdr_len': 0, 'shape': [6, 20, 24], 'px_format': 'f', 'fps': 1.0, 'px_size': 1.0}
     write_mifile(speckle_stack(n_img=6, shape=(20, 24)).astype(np.float32), name='images')
     Config.ExportDict(meta, str(tmp_path / 'images_metadata.ini'), section_name='MIfile')
@@ -158,15 +194,15 @@ def test_corrmaps_cli_rate_maps(tmp_path, monkeypatch, write_mifile, speckle_sta
                    'lag_list = [1, 2]\n\n'
                    '[ratemap_parameters]\nq_value = 2.0\nmethod = lstsq\nfit_corr = 1\n\n'
                    '[input_1]\nmi_file = images.dat\nmeta_file = images_metadata.ini\nout_folder = cli\n')
-    monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-silent', '-skip_naff'])
+    monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-silent', '-skip_ratio'])
     serial_corrmap_calc.main()
     out = tmp_path / 'cli'
-    for fname in ['_rateMap.dat', '_rateMap_metadata.ini', 'RateMapsConfig.ini', '_displMap.dat',
-                  '_rateMap_grad1.dat', '_displMap_grad2.dat']:
+    for fname in ['_rateMap.dat', '_rateMap_rss.dat', 'RateMapsConfig.ini', '_displMap.dat',
+                  '_rateMap_grad1.dat', '_displMap_grad2.dat', 'analysis_log.txt']:
         assert (out / fname).is_file(), fname
-    assert not [f for f in os.listdir(out) if f.startswith('_rateMap_0')]
     conf = Config.Config(str(out / 'RateMapsConfig.ini'))
     assert conf.Get('ratemap_parameters', 'q_value', None, float) == 2.0
     assert conf.Get('ratemap_parameters', 'fit_corr', None, bool) is True
-    rmaps = MIfile.MIfile(str(out / '_rateMap.dat'), str(out / '_rateMap_metadata.ini')).Read()
+    rmaps = MIfile.MIfile(str(out / '_rateMap.dat'), conf.ToDict(section='ratemap_metadata')).Read()
     assert rmaps.shape == (6, 20, 24)
+    assert ('RateMaps.ComputeMultiproc' if n_proc > 1 else 'RateMaps.Compute') in (out / 'analysis_log.txt').read_text()

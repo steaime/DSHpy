@@ -252,6 +252,129 @@ def test_validate_roi_and_zrange():
     assert list(MI.Validate_zRange([2, -1], 7)) == [2, 7, 1]
 
 
+# ---------------------------------------------------------------- reads: crops, steps, timetraces
+
+def _write_raw(fname, data, hdr=0, gap=0):
+    """Writes the images of data (already with the dtype/byte order to be stored) with a header and gaps"""
+    with open(fname, 'wb') as f:
+        f.write(b'\x07' * hdr)
+        for img in data:
+            f.write(img.tobytes())
+            f.write(b'\xff' * gap)
+
+
+@pytest.mark.filterwarnings('ignore::DSH.SharedFunctions.IntegerOverflowWarning')
+@pytest.mark.parametrize('dtype, px_format, endian, hdr, gap', [('<f4', 'f', '', 16, 0), ('>u2', 'H', '>', 5, 6),
+                                                                ('u1', 'B', '', 0, 3), ('<f8', 'd', '<', 3, 0)])
+def test_reads_with_header_gaps_endianness(tmp_path, rng, dtype, px_format, endian, hdr, gap):
+    """Read() with steps and crops (allocated once), GetImage() with crops in x (one read of the rows of the ROI)
+    and GetTimetraces() (memory-mapped file) on files with header, gaps between images and any byte order"""
+    data = (rng.random((7, 9, 11)) * 250).astype(dtype)
+    fname = str(tmp_path / 'raw.dat')
+    _write_raw(fname, data, hdr, gap)
+    mi = MI.MIfile(fname, {'hdr_len': hdr, 'gap_bytes': gap, 'shape': list(data.shape), 'px_format': px_format, 'endian': endian})
+    mi.OpenForReading()
+    for roi in [None, [3, 2, 5, 4], [0, 1, 11, 3], [10, 0, 1, 9], [2, 3, -1, -1]]:
+        y0, x0 = (0, 0) if roi is None else (roi[1], roi[0])
+        sl = (slice(None), slice(None)) if roi is None else (slice(y0, None if roi[3] < 0 else y0 + roi[3]),
+                                                             slice(x0, None if roi[2] < 0 else x0 + roi[2]))
+        for zr in [None, [1, 7, 2], [6, 7, 1]]:
+            res = mi.Read(zRange=zr, cropROI=None if roi is None else list(roi))
+            exp = data[slice(*zr) if zr else slice(None)][(slice(None),) + sl]
+            assert res.dtype == np.dtype(dtype) and res.flags.c_contiguous
+            np.testing.assert_array_equal(res, exp)
+        img = mi.GetImage(5, cropROI=None if roi is None else list(roi))
+        np.testing.assert_array_equal(img, data[5][sl])
+    px = [[0, 0], [8, 10], [4, 7], [4, 7], [2, 0]]
+    np.testing.assert_array_equal(mi.GetTimetraces(px), data[:, [p[0] for p in px], [p[1] for p in px]].T.astype(float))
+    np.testing.assert_array_equal(mi.GetTimetraces([8, 10], zRange=[1, 6, 2]), data[1:6:2, 8, 10].astype(float))
+    assert mi.GetTimetraces([8, 10]).dtype == np.float64
+    with pytest.raises(IndexError):
+        mi.GetTimetraces([9, 0])
+    mi.Close()
+
+
+def test_offsets_are_python_ints_and_no_debug_checks(write_mifile, rng):
+    """Offsets are exact Python ints (no float64 from np.uint64 * int), and the bounds check of every read
+    (debugMode) is off by default"""
+    mi = write_mifile(rng.random((3, 4, 5)).astype(np.float32))
+    assert mi.debugMode is False
+    offset = mi._get_offset(img_idx=np.uint64(2), row_idx=1, col_idx=np.int64(3))
+    assert type(offset) is int and offset == (2 * 20 + 1 * 5 + 3) * 4
+    big = MI.MIfile(None, {'shape': [10**6, 4096, 4096], 'px_format': 'd', 'hdr_len': 1, 'gap_bytes': 3})
+    assert big._get_offset(img_idx=10**6 - 1, row_idx=4095, col_idx=4095) == 1 + (10**6 * 4096**2 - 1) * 8 + (10**6 - 1) * 3
+
+
+@pytest.mark.filterwarnings('ignore::DSH.SharedFunctions.IntegerOverflowWarning')
+def test_eof_raises_on_crops(tmp_path):
+    fname = tmp_path / 'short.dat'
+    fname.write_bytes(b'\x00' * 20)
+    mi = MI.MIfile(str(fname), {'hdr_len': 0, 'shape': [2, 4, 4], 'px_format': 'B'})
+    mi.OpenForReading()
+    with pytest.raises(IOError):
+        mi.GetImage(1, cropROI=[1, 1, 2, 2])
+    with pytest.raises(IOError):
+        mi.GetTimetraces([3, 3])
+    mi.Close()
+
+
+# ---------------------------------------------------------------- writes in chunks
+
+@pytest.mark.parametrize('max_buffer', [None, 7])
+def test_write_in_chunks_same_bytes(tmp_path, monkeypatch, max_buffer):
+    """WriteData() and WriteBinary() convert and write arrays in chunks (here a few bytes): the file has the bytes
+    of astype().tobytes() of the whole array, for C-contiguous and non-contiguous arrays (transposed, strided)"""
+    monkeypatch.setattr(MI, 'WRITE_CHUNK_BYTES', 40)
+    rng = np.random.default_rng(1)
+    base = rng.random((6, 5, 7)) * 200
+    arrays = [base, np.moveaxis(base, 0, -1), base[:, ::2, 1::3], base.astype(np.float32).transpose(1, 0, 2), base.astype(np.int64)]
+    for k, arr in enumerate(arrays):
+        for px_format in ['B', 'f', 'd', 'H']:
+            fname = str(tmp_path / 'w{0}{1}.dat'.format(k, px_format))
+            mi = MI.MIfile(fname, {'shape': list(arr.shape), 'px_format': px_format})
+            if max_buffer is not None:
+                mi.MaxBufferSize = max_buffer
+            mi.WriteData(arr)
+            with open(fname, 'rb') as f:
+                assert f.read() == np.asarray(arr).ravel().astype(MI._data_types[px_format]).tobytes()
+            MI.WriteBinary(fname, arr, px_format)
+            with open(fname, 'rb') as f:
+                assert f.read() == np.asarray(arr).ravel().astype(MI._data_types[px_format]).tobytes()
+    # append mode, several writes
+    fname = str(tmp_path / 'app.dat')
+    mi = MI.MIfile(fname, {'shape': [12, 5, 7], 'px_format': 'f'})
+    mi.WriteData(base, closeAfter=False)
+    mi.WriteData(base[::-1], closeAfter=True)
+    np.testing.assert_array_equal(MI.MIfile(fname, {'shape': [12, 5, 7], 'px_format': 'f'}).Read(closeAfter=True),
+                                  np.concatenate([base, base[::-1]]).astype(np.float32))
+
+
+def test_check_cast_overflow_in_chunks(monkeypatch, recwarn):
+    """CheckCastOverflow() computes extrema in chunks, on finite values only: same warnings as on the whole array"""
+    monkeypatch.setattr(sf, 'CHECK_CHUNK_ELEMS', 5)
+    a = np.linspace(-3, 3, 60).reshape(3, 4, 5)
+    a[1, 2, 3] = np.nan
+    a[2, 0, 0] = np.inf
+    with pytest.warns(sf.IntegerOverflowWarning, match='2 NaN/inf values'):
+        assert sf.CheckCastOverflow(a, np.uint8)
+    with pytest.warns(sf.IntegerOverflowWarning, match='2 NaN/inf values'):
+        assert sf.CheckCastOverflow(a[:, ::2, :], np.int16)   # non-contiguous
+    big = a.copy()
+    big[0, 1, 1] = -1e300
+    with pytest.warns(sf.IntegerOverflowWarning, match='values up to 1e[+]300'):
+        assert sf.CheckCastOverflow(big, np.float32)
+    with pytest.warns(sf.IntegerOverflowWarning, match='values up to 1e[+]300'):
+        assert sf.CheckCastOverflow(np.asfortranarray(big), np.float32)
+    recwarn.clear()
+    assert not sf.CheckCastOverflow(a, np.float32)                      # NaN/inf are not overflows of floats
+    assert not sf.CheckCastOverflow(np.full((4, 3), np.nan), np.float32)
+    assert not sf.CheckCastOverflow(np.array([2**63 - 1, 5], dtype=np.uint64), np.float32)
+    assert not sf.CheckCastOverflow(np.arange(12.).reshape(3, 4)[:, ::2], np.uint8)
+    assert not [w for w in recwarn if issubclass(w.category, sf.IntegerOverflowWarning)]
+    with pytest.warns(sf.IntegerOverflowWarning, match=r'range \[-3.0, 300.0\]'):
+        assert sf.CheckCastOverflow(np.array([-3., 300.]), np.uint8)
+
+
 def test_merge_mifiles(write_mifile, tmp_path, rng):
     a = rng.random((2, 4, 5)).astype(np.float32)
     b = rng.random((3, 4, 5)).astype(np.float32)

@@ -12,7 +12,7 @@ from DSH import DLSfuncs
 from DSH import PostProcFunctions as PPF
 from DSH import SharedFunctions as sf
 
-OPTIONAL_PACKAGES = ['emcee', 'pandas', 'astropy', 'skimage', 'cvxpy']
+OPTIONAL_PACKAGES = ['astropy', 'skimage', 'cvxpy']
 
 # Run in a fresh interpreter, where DSH is not imported yet. Setting sys.modules[name] = None
 # makes `import name` fail, as if the package was not installed.
@@ -79,4 +79,4 @@ def test_image_convolve_without_astropy_uses_scipy(monkeypatch, caplog):
 def test_pseudo_contin_without_cvxpy(monkeypatch):
     monkeypatch.setitem(sys.modules, 'cvxpy', None)
     with pytest.raises(ImportError, match=r'pseudo_contin\(\).*cvxpy.*DSH\[dls\]'):
-        DLSfuncs.pseudo_contin({}, plot=False)
+        DLSfuncs.pseudo_contin({})
