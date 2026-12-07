@@ -75,6 +75,8 @@ The analysis of decay rates is restructured (`DecayRates`, `RateMaps`, `RatioMap
 - `ROIproc.AverageG2M1_multi()` skipped the last `len(files) % num_threads` files. `ROIproc.GetImage()` failed with an `MIstack` input. NaN pixels outside a ROI but inside its bounding box made the ROI average NaN.
 - `ROIproc.GetExptimes()` corrected exposure times by 0.01 ms whatever the correction factor set with `SetExptimeCorrFactor()`; the correction of the averaged backgrounds (`'Iavg'`) skipped the first exposure time.
 - `ROIproc.ROIEval()` dropped the last ROI (labels are 0-based); it gives NaN for empty ROIs. `ROIproc.BinaryToIntegerMask()` failed with more than 127 ROIs, and `ROIAverage()` found no ROI with int8 labels up to 127.
+- `ROIproc.LoadFromConfig()` of a configuration file given by a relative path warned that the root folder of the configuration was different from the folder of the file, also when it was the same folder (one path absolute, the other relative).
+- `ROIproc.doDLS()` with drift correction showed bounding boxes and image shapes as numpy integers in its log (`np.int64(170)` with numpy 2); `ROIproc.GetCroppedShape()` and `ValidateShiftROI()` return Python integers.
 - `PostProcFunctions.radialAverage()` and `azimuthalAverage()`: one NaN pixel made every bin NaN; `stddev=True` gave the spread around the mean of the whole image instead of each bin; `radialAverage()` returned `nbins+1` values when pixels were at angle pi; `azimuthalAverage(steps=True)` failed. They are also about 50 times faster.
 - The default configuration file of `dsh-corrmaps` gave the velocity map options as `qValue`, `signedLags`, `consecOnly`, `maxHoles`, `maskOpening`, which were ignored (default values were used): they are now `q_value`, `signed_lags`, ...
 
