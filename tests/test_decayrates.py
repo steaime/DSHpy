@@ -181,13 +181,17 @@ def test_validate_params():
         DR.validate_params('strexp', {'beta': 0})
 
 
+# np.trapezoid: numpy >= 2.0 (np.trapz before)
+_trapezoid = getattr(np, 'trapezoid', None) or getattr(np, 'trapz')
+
+
 def test_strexp_mean_time():
     assert DR.strexp_mean_time(2.0, 1.0) == pytest.approx(0.5)
     assert DR.strexp_mean_time(1.0, 0.5, q=2.0) == pytest.approx(ssp.gamma(3.0) / 2.0)
     # integral of the decay
     tau = np.linspace(0, 200, 400001)
     np.testing.assert_allclose(DR.strexp_mean_time(np.array([0.7]), np.array([0.6])),
-                               np.trapezoid(np.exp(-(0.7 * tau) ** 0.6), tau), rtol=1e-4)
+                               _trapezoid(np.exp(-(0.7 * tau) ** 0.6), tau), rtol=1e-4)
 
 
 # ---------------------------------------------------------------- Finite integrals
@@ -260,7 +264,9 @@ def test_fit_rate_displ_matches_linregress_and_lstsq(rng):
         res = DR.fit_rate_displ(dt, dr, method=method)
         assert res['rate'] == pytest.approx(ref.slope, rel=1e-12) and res['offset'] == pytest.approx(ref.intercept, rel=1e-12)
         assert res['rate_err'] == pytest.approx(ref.stderr, rel=1e-10)
-        assert res['offset_err'] == pytest.approx(ref.intercept_stderr, rel=1e-10)
+        # intercept_stderr: scipy >= 1.6; before, from the standard error of the slope
+        ref_offset_err = getattr(ref, 'intercept_stderr', ref.stderr * np.sqrt(np.mean(dt ** 2)))
+        assert res['offset_err'] == pytest.approx(ref_offset_err, rel=1e-10)
     coeffs, rss, _, _ = np.linalg.lstsq(dt[:, None], dr, rcond=None)
     res = DR.fit_rate_displ(dt, dr, method='lstsq')
     assert res['rate'] == pytest.approx(coeffs[0], rel=1e-12) and res['rss'] == pytest.approx(rss[0], rel=1e-10)
@@ -574,9 +580,31 @@ def test_rate_timetrace_fit_corr_matches_reference(rng, method, corr_model, valu
     ref_rate, ref_offset, ref_mask = _ref_rate_timetrace(corr, lags, corr_model=corr_model, values=values, method=method,
                                                          fit_corr=True, **options)
     np.testing.assert_array_equal(res['mask'], ref_mask)
-    # atol: rates close to 0 (correlations above d0), where the gradient vanishes and fits stop at different tiny values
-    np.testing.assert_allclose(res['rate'], ref_rate, rtol=1e-5, atol=1e-6)
-    np.testing.assert_allclose(res['offset'], ref_offset, rtol=1e-4, atol=1e-6)
+    np.testing.assert_array_equal(np.isnan(res['rate']), np.isnan(ref_rate))
+    # The fits are compared by their sums of squared residuals: where the minimum is flat (rates close to 0, with
+    # correlations above d0) or where there are several minima (the parabolic model has secondary maxima), the
+    # reference stops at a point that depends on the version of scipy. The vectorized fit must not be worse
+    signed = options.get('signed_lags', False)
+    cost = _corr_fit_cost(corr, lags, res['mask'], res['rate'], res['offset'], corr_model, values, signed)
+    ref_cost = _corr_fit_cost(corr, lags, ref_mask, ref_rate, ref_offset, corr_model, values, signed)
+    fitted = np.isfinite(ref_rate)
+    assert np.all(cost[fitted] <= ref_cost[fitted] * (1 + 1e-6) + 1e-12)
+    # ... and it is the same minimum at almost all times
+    same = np.isclose(res['rate'], ref_rate, rtol=1e-5, atol=1e-6) & np.isclose(res['offset'], ref_offset, rtol=1e-4, atol=1e-5)
+    assert np.count_nonzero(same[fitted]) >= 0.9 * np.count_nonzero(fitted)
+
+
+def _corr_fit_cost(corr, lags, mask, rate, offset, corr_model, values, signed_lags):
+    """Sum of squared residuals at each time of the fits of correlations [lag, time] with model(rate*tau + offset),
+    on the delays of mask [signed delay, time] (as in _ref_rate_timetrace: the zero delay has the value d0)"""
+    model = DR.CorrModel(corr_model)
+    vals = model.GetValues(**values)
+    sc, slags, lag_flip, delays = DR.signed_timetrace(corr, lags)
+    sc[np.asarray(slags) == 0] = vals['d0']
+    x = delays * (np.where(lag_flip, -1.0, 1.0)[:, None] if signed_lags else 1.0)
+    with np.errstate(invalid='ignore'):
+        pred = model(np.nan_to_num(rate)[None, :] * np.where(mask, x, 0.0) + np.nan_to_num(offset)[None, :], 1.0, **vals)
+    return np.sum(np.where(mask, np.square(pred - sc), 0.0), axis=0)
 
 
 LAGS = np.array([1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20])

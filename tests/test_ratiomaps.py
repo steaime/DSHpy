@@ -245,7 +245,9 @@ def test_same_result_as_nonaffmaps(tmp_path, rng, specs):
     c2 = 0.2 + 0.5 * rng.random((T, H, W))
     cm1 = write_corrmaps(tmp_path / 'c1', {3: c1})
     cm2 = write_corrmaps(tmp_path / 'c2', {3: c2})
-    matrix, offset = [0.9, 0.1, -0.05, 1.1], [1.3, -0.7]
+    # offset: no input coordinate is an integer (an input pixel exactly on the edge is inside or outside depending on
+    # the rounding of the platform, e.g. with fused multiply-add)
+    matrix, offset = [0.9, 0.1, -0.05, 1.1], [1.31, -0.71]
     norm_range = [2, 8, 3, 2, 10, 9]
     rmaps = RaM.RatioMaps(cm1, cm2, str(tmp_path / 'out'), q_values=[Q1, Q2], transform_matrix=matrix,
                           transform_offset=offset, smooth_kernel=specs, norm_range=norm_range)
@@ -254,7 +256,7 @@ def test_same_result_as_nonaffmaps(tmp_path, rng, specs):
     np.testing.assert_allclose(read_maps(rmaps)[3], ref, rtol=1e-4, atol=1e-5)
 
 
-@pytest.mark.parametrize('matrix, offset', [([[0.8, 0.3], [-0.2, 1.1]], [2.5, -1.5]),  # partly outside of the input
+@pytest.mark.parametrize('matrix, offset', [([[0.8, 0.3], [-0.2, 1.1]], [2.51, -1.49]),  # partly outside of the input
                                             ([[1, 0], [0, -1]], [1, 18]),  # flip along x, shift along y
                                             ([[0.5, 0], [0, 0.5]], [0, 0])])
 def test_affine_frame_by_frame_equals_3d(rng, matrix, offset):

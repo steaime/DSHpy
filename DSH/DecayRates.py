@@ -705,7 +705,9 @@ def _damp(A, lam):
 def _solve(A, b):
     """np.linalg.solve for stacks of matrices A [..., k, k] and right-hand sides b [..., k, j], also with k=0 or j=0"""
     if A.shape[-1] == 0 or b.shape[-1] == 0:
-        return np.zeros(np.broadcast_shapes(A.shape[:-2], b.shape[:-2]) + b.shape[-2:])
+        # np.broadcast() of empty arrays: np.broadcast_shapes() needs numpy >= 1.20
+        lead = np.broadcast(np.empty(A.shape[:-2], dtype=bool), np.empty(b.shape[:-2], dtype=bool)).shape
+        return np.zeros(lead + b.shape[-2:])
     return np.linalg.solve(A, b)
 
 def _pinv(A):

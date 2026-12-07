@@ -331,7 +331,10 @@ def test_param_global(rate_corrmaps):
     with pytest.raises(ValueError):
         rate_maps.GetMaps('baseline')   # global: no map
     reloaded = RM.LoadFromConfig(config_fname)
-    assert reloaded.globalValues == pytest.approx(rate_maps.globalValues)
+    # {name: (value, error)}: pytest.approx() does not compare nested containers (pytest >= 9.2)
+    assert reloaded.globalValues.keys() == rate_maps.globalValues.keys()
+    for name, value_err in rate_maps.globalValues.items():
+        assert reloaded.globalValues[name] == pytest.approx(value_err)
     rates_file = open(os.path.join(rate_maps.outFolder, '_rateMap.dat'), 'rb').read()
     os.remove(os.path.join(rate_maps.outFolder, '_rateMap.dat'))
     rate_maps.ComputeMultiproc(2)

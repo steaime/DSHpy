@@ -26,7 +26,8 @@ To add your own artists to a figure in the style of a Plotter, create them in a
 Presets (Plotter(style=...) or SetStyle()):
 - 'origin' (default): close to the default 2D graph templates of OriginLab Origin (see below)
 - 'matlab': default axes of MATLAB (R2014b and later): colour order #0072BD, #D95319, #EDB120, #7E2F8E,
-            #77AC30, #4DBEEE, #A2142F; Helvetica (or Arial, DejaVu Sans) 10 pt, axis labels and titles 11 pt
+            #77AC30, #4DBEEE, #A2142F; Arial (metrically identical to Helvetica, the font of MATLAB; or Helvetica,
+            DejaVu Sans) 10 pt, axis labels and titles 11 pt
             (LabelFontSizeMultiplier and TitleFontSizeMultiplier 1.1), bold titles; box on, with ticks on
             all four sides, pointing inwards; axes and text dark gray (0.15, 0.15, 0.15), 0.5 pt;
             no minor ticks; lines 0.5 pt, open markers of size 6; legend in a box; 560x420 px figures.
@@ -170,7 +171,8 @@ def _OriginPreset():
 
 def _MatlabPreset():
     gray = '#262626'  # [0.15 0.15 0.15]
-    rc = {'font.family': _FontFamily(['Helvetica', 'Arial', 'DejaVu Sans']),
+    # Arial first: same metrics as Helvetica, and matplotlib fails to draw some glyphs of the Helvetica.ttc of macOS
+    rc = {'font.family': _FontFamily(['Arial', 'Helvetica', 'DejaVu Sans']),
           'axes.titleweight': 'bold', 'mathtext.fontset': 'stixsans',
           'text.color': gray, 'axes.labelcolor': gray, 'axes.edgecolor': gray, 'xtick.color': gray, 'ytick.color': gray,
           'axes.linewidth': 0.5, 'axes.grid': False, 'axes.prop_cycle': cycler(color=MATLAB_COLORS),

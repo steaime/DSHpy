@@ -220,7 +220,10 @@ def test_curves(plotter):
     # less than one decade: minor ticks labelled only at 2 and 5 times powers of 10
     fig, ax = plotter.Curves([12, 20, 50, 90], [1, 2, 3, 4], xscale='log')
     fig.canvas.draw()
-    minor_labels = [t.get_text() for t in ax.xaxis.get_minorticklabels() if t.get_text() != '']
+    # labels within the axis limits (matplotlib < 3.11 also returns labels of ticks out of view)
+    x_lo, x_hi = ax.get_xlim()
+    minor_labels = [t.get_text() for t in ax.xaxis.get_minorticklabels()
+                    if t.get_text() != '' and x_lo <= t.get_position()[0] <= x_hi]
     assert isinstance(ax.xaxis.get_minor_formatter(), Plotter._LogMinorFormatter)
     assert len(minor_labels) == 2  # 2e1 and 5e1 (not 3e1, 4e1, 6e1)
     # one x per curve, curves of different length, no labels: no legend
