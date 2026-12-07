@@ -2,6 +2,7 @@
 analyses run from configuration files."""
 import logging
 import os
+import shutil
 
 import numpy as np
 import pytest
@@ -337,26 +338,25 @@ def test_run_from_handwritten_config(tmp_path, monkeypatch, caplog, speckle_stac
     assert 'unknown analysis type' not in caplog.text
 
 
-def test_load_from_config_root_folder_warning(tmp_path, monkeypatch, caplog, write_mifile, rng):
-    """Regression: LoadFromConfig() compared the root folder of an exported configuration (General.folder, absolute) with
-    the folder of the configuration filename (relative) as strings, and warned that they differ when they are the same folder"""
-    shape = (20, 24)
-    masks = np.zeros((2,) + shape, dtype=np.int8)
-    masks[0, :, :12] = 1
-    masks[1, :, 12:] = 1
-    proc = RP.ROIproc(write_mifile((rng.random((4,) + shape) * 4 + 1).astype(np.float32)), masks)
-    monkeypatch.chdir(tmp_path)
-    proc.ExportConfiguration('exported')
-    with caplog.at_level(logging.WARNING, logger='DSH'):
-        RP.LoadFromConfig(os.path.join('exported', 'ROIprocConfig.ini'))
-    assert 'root folder' not in caplog.text
-    # Configuration copied to another folder: General.folder still points to the folder it was exported to
+@pytest.mark.filterwarnings('ignore:Mean of empty slice:RuntimeWarning')
+@pytest.mark.filterwarnings('ignore:Degrees of freedom:RuntimeWarning')
+def test_load_from_config_relative_filename(tmp_path, monkeypatch, caplog, write_mifile, rng):
+    """Regression: LoadFromConfig() of a configuration file given by a relative path warned that its root folder (saved
+    as an absolute path) was different from the folder of the file, also when it was the same folder"""
+    shape = (40, 44)
+    proc = RP.ROIproc(write_mifile((rng.random((6,) + shape) * 4 + 1).astype(np.float32)), _roi_test_masks(shape))
+    with np.errstate(invalid='ignore'):
+        proc.doDLS(str(tmp_path / 'out'), lagtimes=[1])
     (tmp_path / 'moved').mkdir()
-    (tmp_path / 'moved' / 'ROIprocConfig.ini').write_text((tmp_path / 'exported' / 'ROIprocConfig.ini').read_text())
-    caplog.clear()
-    with caplog.at_level(logging.WARNING, logger='DSH'):
-        RP.LoadFromConfig(os.path.join('moved', 'ROIprocConfig.ini'))
-    assert 'is different from that inferred from configuration filename' in caplog.text
+    shutil.copy(str(tmp_path / 'out' / 'ROIprocConfig.ini'), str(tmp_path / 'moved' / 'ROIprocConfig.ini'))
+    monkeypatch.chdir(tmp_path)
+    with caplog.at_level(logging.WARNING, logger='DSH.ROIproc'):
+        RP.LoadFromConfig(os.path.join('out', 'ROIprocConfig.ini'), runAnalysis=False)
+    assert 'is different from' not in caplog.text
+    # a configuration file in another folder than its root folder: still a warning
+    with caplog.at_level(logging.WARNING, logger='DSH.ROIproc'):
+        RP.LoadFromConfig(os.path.join('moved', 'ROIprocConfig.ini'), runAnalysis=False)
+    assert 'is different from' in caplog.text
 
 
 # ---------------------------------------------------------------- SLS: background and exposure times

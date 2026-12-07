@@ -773,6 +773,8 @@ def ValidateShiftROI(SearchROI, ShiftRange, ImageShape, ValidateRange=True, debu
     else:
         resROI = [min(largestROI[2]-1, max(SearchROI[0], largestROI[0])), min(largestROI[3]-1, max(SearchROI[1], largestROI[1])), 
                   max(largestROI[0]+1, min(SearchROI[2], largestROI[2])), max(largestROI[1]+1, min(SearchROI[3], largestROI[3]))]
+        # Python integers (the bounding boxes are numpy integers): plain numbers in log messages
+        resROI = [int(v) for v in resROI]
     if debugMode:
         logger.debug('Largest ROI able to be shifted: {0}. Final result: {1}'.format(largestROI, resROI))
     return resROI
@@ -1180,6 +1182,7 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
         if folder_root is None:
             folder_root = config_folder
             logger.warning('ROIproc.LoadFromConfig: root folder inferred from configuration filename: ' + str(folder_root))
+        # same folder, also if one is absolute and the other relative (General.folder is saved as an absolute path)
         elif os.path.normcase(os.path.abspath(folder_root)) != os.path.normcase(os.path.abspath(config_folder)):
             logger.warning('ROIproc.LoadFromConfig: root folder from configuration file ({0}) is different from that inferred from configuration filename ({1})'.format(folder_root, config_folder))
     elif (type(ConfigParams) in [dict, collections.OrderedDict]):
@@ -1758,7 +1761,7 @@ class ROIproc():
             self.MIinput.OpenForReading()
         return self.MIinput.GetImage(image_idx, cropROI=self.CropROIbb, buffer=buffer, buffer_crop=False)
     def GetCroppedShape(self):
-        return (self.CropROIbb[3], self.CropROIbb[2])
+        return (int(self.CropROIbb[3]), int(self.CropROIbb[2]))
         
     def ReadMI(self):
         return self.MIinput.Read(cropROI=self.CropROIbb)
@@ -2332,7 +2335,7 @@ class ROIproc():
                 if cur_valid_ROI is None:
                     ValidROI[ridx] = False
                     sf.LogWrite('ROIproc.doDLS() error: ROI {0} (bounding box: {1}) incompatible with search range {2} '.format(ridx, self.ROIboundingBoxes[ridx], search_range) +\
-                                'in image of cropped shape {0} (Original shape: {1}, bounding box margin: {2}). Did you forget to call ROIproc.UpdateBBmargin()?'.format(self.GetCroppedShape(), self.MIinput.ImageShape(), self.BoundingBoxMargin), 
+                                'in image of cropped shape {0} (Original shape: {1}, bounding box margin: {2}). Did you forget to call ROIproc.UpdateBBmargin()?'.format(self.GetCroppedShape(), [int(s) for s in self.MIinput.ImageShape()], self.BoundingBoxMargin), 
                                 fLog=fout, logLevel=logging.ERROR, add_prefix='\n'+sf.TimeStr()+' | ERROR: ')
                     search_ROIs.append(self.ROIboundingBoxes[ridx])
                 else:
@@ -2340,7 +2343,7 @@ class ROIproc():
                         count_ROImodif += 1
                         if self.log_verbose > 0:
                             sf.LogWrite('ROIproc.doDLS() error: ROI {0} (bounding box: {1}) has to be shrunk to {2} to accommodate search range {3} '.format(ridx, self.ROIboundingBoxes[ridx], cur_valid_ROI, search_range) +\
-                                        'in image of cropped shape {0} (Original shape: {1}, bounding box margin: {2})'.format(self.GetCroppedShape(), self.MIinput.ImageShape(), self.BoundingBoxMargin), 
+                                        'in image of cropped shape {0} (Original shape: {1}, bounding box margin: {2})'.format(self.GetCroppedShape(), [int(s) for s in self.MIinput.ImageShape()], self.BoundingBoxMargin), 
                                         fLog=fout, logLevel=logging.WARNING, add_prefix='\n'+sf.TimeStr()+' | WARNING: ')
                     search_ROIs.append(cur_valid_ROI)
             if self.log_verbose > 1:
