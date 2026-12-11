@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from DSH import Config
-from DSH import DecayRates as DR
+from DSH import CorrModels as CMod
 from DSH import MIfile as MI
 from DSH import ROIproc as RP
 from DSH import SALS
@@ -534,7 +534,7 @@ def test_compute_rates_slowly_varying_rate(tmp_path, rng, corr_model, q, params,
     fps, noise = 10.0, 0.01
     t = np.arange(400) / fps
     rate = rate0 * (1 + 0.3 * np.sin(t / 6))
-    corr = DR.corr_from_rate(rate, CI_LAGS, 1 / fps, corr_model=corr_model, q=q, params=params)
+    corr = CMod.corr_from_rate(rate, CI_LAGS, 1 / fps, corr_model=corr_model, q=q, params=params)
     corr += rng.normal(0, noise, corr.shape)
     fname = _write_cI(tmp_path / 'cI_ROI003_e01.dat', corr, CI_LAGS, t)
     res = RP.ComputeRates(fname, corr_model=corr_model, q=q, params=params, symm_only=True)
@@ -547,8 +547,8 @@ def test_compute_rates_slowly_varying_rate(tmp_path, rng, corr_model, q, params,
     saved = np.loadtxt(res['fname'], ndmin=2)
     for i, col in enumerate(columns):
         np.testing.assert_allclose(saved[:, i], res[col])
-    # the same as DecayRates.rate_timetrace() on the correlations [lag, time]
-    np.testing.assert_allclose(res['rate'], DR.rate_timetrace(corr, CI_LAGS, times=t, corr_model=corr_model, q=q, params=params,
+    # the same as CorrModels.rate_timetrace() on the correlations [lag, time]
+    np.testing.assert_allclose(res['rate'], CMod.rate_timetrace(corr, CI_LAGS, times=t, corr_model=corr_model, q=q, params=params,
                                                               symm_only=True))
 
 
@@ -559,7 +559,7 @@ def test_compute_rates_fitted_param(tmp_path, rng, mode):
     fps, noise, beta = 10.0, 0.005, 1.5
     t = np.arange(300) / fps
     rate = np.full(len(t), 0.5)
-    corr = DR.corr_from_rate(rate, CI_LAGS, 1 / fps, corr_model='strexp', params={'beta': beta})
+    corr = CMod.corr_from_rate(rate, CI_LAGS, 1 / fps, corr_model='strexp', params={'beta': beta})
     corr += rng.normal(0, noise, corr.shape)
     fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr, CI_LAGS, t)
     res = RP.ComputeRates(fname, params={'beta': {'mode': mode, 'bounds': [0.3, 3]}}, fit_corr=True)
@@ -579,7 +579,7 @@ def test_compute_rates_nonuniform_times(tmp_path, rng):
     the regularized fit, which needs uniform sampling, raises ValueError."""
     t = np.concatenate([np.arange(150) * 0.1, 15 + np.arange(1, 101) * 0.3])
     rate = np.full(len(t), 0.5)
-    corr = DR.corr_from_rate(rate, CI_LAGS, times=t, corr_model='strexp') + rng.normal(0, 0.01, (len(CI_LAGS), len(t)))
+    corr = CMod.corr_from_rate(rate, CI_LAGS, times=t, corr_model='strexp') + rng.normal(0, 0.01, (len(CI_LAGS), len(t)))
     fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr, CI_LAGS, t)
     res = RP.ComputeRates(fname)
     for part in [slice(10, 140), slice(160, -10)]:
@@ -595,7 +595,7 @@ def test_compute_rates_regularized_fast_change(tmp_path, rng):
     t = np.arange(300) / fps
     rate = 0.2 + 2.0 * np.exp(-0.5 * ((t - 30) / 1.0) ** 2)
     lags = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50]
-    corr = DR.corr_from_rate(rate, lags, 1 / fps, corr_model='strexp') + rng.normal(0, 0.02, (len(lags), len(t)))
+    corr = CMod.corr_from_rate(rate, lags, 1 / fps, corr_model='strexp') + rng.normal(0, 0.02, (len(lags), len(t)))
     fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr, lags, t)
     qs = RP.ComputeRates(fname, symm_only=True)
     reg = RP.ComputeRates(fname, regularized=True, reg_param=1e-2, save_prefix='rateReg')
@@ -615,14 +615,14 @@ def test_compute_rates_ref_step(tmp_path, rng, caplog):
     fps, lags = 10.0, [2, 3, 4, 6, 8, 12, 16]
     t = np.arange(400) / fps
     rate = np.full(len(t), 0.8)
-    corr = DR.corr_from_rate(rate, lags, 1 / fps, corr_model='strexp') + rng.normal(0, 0.01, (len(lags), len(t)))
+    corr = CMod.corr_from_rate(rate, lags, 1 / fps, corr_model='strexp') + rng.normal(0, 0.01, (len(lags), len(t)))
     fname = _write_cI(tmp_path / 'cI_ROI000_e00.dat', corr[:, ::2], lags, t[::2], idx=np.arange(0, len(t), 2))
     with caplog.at_level(logging.WARNING, logger='DSH.ROIproc'):
         res = RP.ComputeRates(fname, ref_step=2)
     assert 'not multiples of ref_step=2' in caplog.text
     assert np.nanmedian(np.abs(res['rate'] / 0.8 - 1)) < 0.02
     keep = [i for i, lag in enumerate(lags) if lag % 2 == 0]
-    expected = DR.rate_timetrace(corr[keep, ::2], [lags[i] // 2 for i in keep], times=t[::2], corr_model='strexp')
+    expected = CMod.rate_timetrace(corr[keep, ::2], [lags[i] // 2 for i in keep], times=t[::2], corr_model='strexp')
     np.testing.assert_allclose(res['rate'], expected)
 
 

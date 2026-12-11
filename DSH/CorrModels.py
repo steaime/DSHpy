@@ -1,4 +1,5 @@
-"""Decay rates of correlations: models, inversion and fits, for stationary and non-stationary dynamics.
+"""Correlation models: correlations as functions of the decay, their inversion, and fits of decay rates,
+for stationary and non-stationary dynamics.
 
 The correlation between two times t and t+tau decays with the "decay" D accumulated between them:
 

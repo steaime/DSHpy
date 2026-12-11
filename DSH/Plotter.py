@@ -87,7 +87,7 @@ from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 
 from DSH import DLSfuncs
-from DSH import DecayRates as DR
+from DSH import CorrModels as CMod
 
 logger = logging.getLogger(__name__)
 
@@ -1008,12 +1008,12 @@ class Plotter():
                            xlabel=xlabel, ylabel=ylabel, title=title, ax=ax, save_path=save_path, dpi=dpi, **plot_kw)
 
     # ------------------------------------------------------------------
-    # DecayRates, RateMaps, RatioMaps
+    # CorrModels, RateMaps, RatioMaps
     # ------------------------------------------------------------------
 
     def CorrModels(self, models, displ=None, q=1.0, labels=None, style='lines', xlabel=r'$D$', ylabel=r'$c_I$',
                    title=None, legend=None, ax=None, save_path=None, dpi=None, **plot_kw):
-        """Correlation models of DecayRates (DecayRates.CorrModel) as a function of the decay D
+        """Correlation models of CorrModels (CorrModels.CorrModel) as a function of the decay D
 
         Parameters
         ----------
@@ -1033,12 +1033,12 @@ class Plotter():
         -------
         fig, ax
         """
-        if isinstance(models, (str, tuple, DR.CorrModel)):
+        if isinstance(models, (str, tuple, CMod.CorrModel)):
             models = [models]
         specs = []
         for cur in models:
             model, values = (cur[0], dict(cur[1])) if isinstance(cur, tuple) else (cur, {})
-            specs.append((DR.CorrModel(model), values))
+            specs.append((CMod.CorrModel(model), values))
         displ = np.linspace(0.0, 10.0 / q, 501) if displ is None else np.asarray(displ, dtype=float)
         if labels is None:
             labels = [model.name + ''.join(', {0}={1:g}'.format(k, v) for k, v in values.items()) for model, values in specs]
@@ -1049,7 +1049,7 @@ class Plotter():
 
     def RateFit(self, result, times=None, dt=1.0, reference=None, reference_label='reference', errors=True,
                 xlabel='time', ylabel='rate', title=None, ax=None, save_path=None, dpi=None):
-        """Result of a quasi-stationary analysis (DecayRates.rate_timetrace() with full_output=True, or
+        """Result of a quasi-stationary analysis (CorrModels.rate_timetrace() with full_output=True, or
         RateMaps.ProcessPixels() of one pixel): the rate as a function of time, and the time delays fitted
 
         Parameters

@@ -1,5 +1,5 @@
 """Tests for analytical models: SALS q-conversion, and post-processing functions (PostProcFunctions:
-NearestReplace, polar profiles). Correlation models and fits of DecayRates: test_decayrates.py."""
+NearestReplace, polar profiles). Correlation models and fits of CorrModels: test_corrmodels.py."""
 import numpy as np
 import pytest
 

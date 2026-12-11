@@ -1,7 +1,7 @@
 """Rate maps (e.g. velocity maps) from correlation maps: class RateMaps.
 
 For every pixel and time, correlations measured at different lag times are reduced to one rate (a velocity,
-or a relaxation rate) by DSH.DecayRates.rate_timetrace(), where the correlation models, their parameters
+or a relaxation rate) by DSH.CorrModels.rate_timetrace(), where the correlation models, their parameters
 (d0, baseline, beta, fixed or fitted) and the fit options are described.
 
 Output files, in the output folder of RateMaps (by default, the folder of the correlation maps):
@@ -29,7 +29,7 @@ from DSH import Config as cf
 from DSH import MIfile as MI
 from DSH import CorrMaps as CM
 from DSH import SharedFunctions as sf
-from DSH import DecayRates as DR
+from DSH import CorrModels as CMod
 from DSH import PostProcFunctions as ppf
 
 logger = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ CONFIG_FNAME = 'RateMapsConfig.ini'
 PARAMS_SECTION = 'ratemap_parameters'
 META_SECTION = 'ratemap_metadata'
 GLOBAL_SECTION = 'ratemap_global_params'
-# Results of DecayRates.rate_timetrace() saved as maps [time, row, column], whatever the parameters
+# Results of CorrModels.rate_timetrace() saved as maps [time, row, column], whatever the parameters
 OUTPUTS = ('rate', 'offset', 'rate_err', 'offset_err', 'rss')
 # Default options of RateMaps (and of the section ratemap_parameters of configuration files)
 DEFAULT_KW = {'corr_model': 'parabolic', 'q_value': 1.0, 'params': None, 't_range': None, 'out_folder': None,
@@ -82,14 +82,14 @@ def LoadFromConfig(ConfigFile, outFolder=None, corrFolder=None):
     if outFolder is not None:
         kw['out_folder'] = outFolder
     rate_maps = RateMaps(CM.LoadFromConfig(ConfigFile, corrFolder), **kw)
-    glob = DR._names_with_mode(rate_maps.paramSpecs, 'global')
+    glob = CMod._names_with_mode(rate_maps.paramSpecs, 'global')
     if (len(glob) > 0 and config.HasSection(GLOBAL_SECTION)):
         rate_maps.globalValues = {name: (config.Get(GLOBAL_SECTION, name, None, float),
                                          config.Get(GLOBAL_SECTION, name + '_err', np.nan, float)) for name in glob}
     return rate_maps
 
 def _params_to_config(specs):
-    """Specifications of the parameters (from DecayRates.validate_params()) as a dict that can be written
+    """Specifications of the parameters (from CorrModels.validate_params()) as a dict that can be written
     in a configuration file (infinite bounds are written as None)"""
     return {name: {'value': spec['value'], 'mode': spec['mode'],
                    'bounds': [float(b) if np.isfinite(b) else None for b in spec['bounds']]}
@@ -119,7 +119,7 @@ class RateMaps():
     """Class to compute rate maps (e.g. velocity maps) from correlation maps
 
     For every pixel and time, correlations measured at different lag times are reduced to one rate
-    (a velocity, for the 'parabolic' and 'affine' models), by DecayRates.rate_timetrace().
+    (a velocity, for the 'parabolic' and 'affine' models), by CorrModels.rate_timetrace().
     The options of the analysis are given once, to the constructor. Output files: see the module docstring
     """
 
@@ -132,13 +132,13 @@ class RateMaps():
         Parameters
         ----------
         corr_maps : CorrMaps object with the correlation maps, their metadata and lag times
-        corr_model : model relating correlations and displacements: DecayRates.CorrModel, or its name
+        corr_model : model relating correlations and displacements: CorrModels.CorrModel, or its name
                      'parabolic' | 'affine' : flow with a parabolic or affine velocity profile (rates are velocities)
                      'strexp' : stretched or compressed exponential decay, with stretching exponent beta
         q_value : scattering vector projected along the sample plane. Rates are in units of 1/q_value per second
                   (with q_value=1 and 'strexp', relaxation rates)
         params : parameters of the model (d0, baseline, and beta for 'strexp'), fixed or fitted:
-                 dict {name: value or {'value': ..., 'mode': ..., 'bounds': [min, max]}}, see DecayRates.validate_params().
+                 dict {name: value or {'value': ..., 'mode': ..., 'bounds': [min, max]}}, see CorrModels.validate_params().
                  Modes: 'fixed' (default), 'free' (fitted at every pixel and time, needs fit_corr=True),
                  'pixel' (one value per pixel), 'global' (one value for all pixels and times, estimated on
                  global_sample pixels before the analysis: see EstimateGlobalParams()).
@@ -151,14 +151,14 @@ class RateMaps():
                      shorter than the bins): otherwise, a warning is given, and only later times are used.
                      If False, only correlations with later times are used (symm_only is then ignored)
         signed_lags, symm_only, consec_only, max_holes, mask_opening, conservative_cutoff, generous_cutoff,
-        method, fit_corr, fit_yrange : options of the fits, see DecayRates.rate_timetrace()
+        method, fit_corr, fit_yrange : options of the fits, see CorrModels.rate_timetrace()
         global_sample : number of pixels used to estimate 'global' parameters (all pixels, if they are fewer)
         max_ram_gb : memory used (in each process) to analyze blocks of pixels at once, in GB
         """
         # Options are checked before storing corr_maps, which __del__ would close
-        self.corrModel = DR.CorrModel(corr_model)
-        self.paramSpecs = DR.validate_params(self.corrModel, params)
-        self.method, self.fitYrange = DR._validate_process_options(method, fit_corr, fit_yrange, self.paramSpecs)
+        self.corrModel = CMod.CorrModel(corr_model)
+        self.paramSpecs = CMod.validate_params(self.corrModel, params)
+        self.method, self.fitYrange = CMod._validate_process_options(method, fit_corr, fit_yrange, self.paramSpecs)
 
         self.corr_maps = corr_maps
         self.outFolder = corr_maps.outFolder if out_folder is None else out_folder
@@ -303,7 +303,7 @@ class RateMaps():
         metadata = conf.ToDict(section=META_SECTION)
         if name not in OUTPUTS + ('displ',):
             par_name = name[:-len('_err')] if name.endswith('_err') else name
-            specs = DR.validate_params(conf.Get(PARAMS_SECTION, 'corr_model', DEFAULT_KW['corr_model'], str),
+            specs = CMod.validate_params(conf.Get(PARAMS_SECTION, 'corr_model', DEFAULT_KW['corr_model'], str),
                                        conf.Get(PARAMS_SECTION, 'params', None))
             if (par_name not in specs or specs[par_name]['mode'] not in ['free', 'pixel']):
                 raise ValueError('No maps called ' + str(name) + ' in ' + str(self.outFolder) + '. Available maps: ' +
@@ -320,7 +320,7 @@ class RateMaps():
 
         They are fitted on a sample of global_sample pixels (on a regular grid; all pixels if they are fewer),
         together with the rates of all their times (and the parameters with modes 'free' and 'pixel'):
-        see DecayRates.rate_timetrace(). Compute() and ComputeMultiproc() call it first.
+        see CorrModels.rate_timetrace(). Compute() and ComputeMultiproc() call it first.
 
         Parameters
         ----------
@@ -330,20 +330,20 @@ class RateMaps():
         -------
         dict {name: (value, standard error)} for the 'global' parameters (empty if there are none)
         """
-        glob = DR._names_with_mode(self.paramSpecs, 'global')
+        glob = CMod._names_with_mode(self.paramSpecs, 'global')
         if len(glob) == 0:
             self.globalValues = {}
         elif (self.globalValues is None or force):
             px_locs, num_pixels = self._global_sample_pixels()
             corr, lags, lag_flip = self._read_corr(px_locs, num_pixels)
-            res = DR.rate_timetrace(corr, lags, dt=self._lag_dt, lag_flip=lag_flip, corr_model=self.corrModel, q=self.qValue,
+            res = CMod.rate_timetrace(corr, lags, dt=self._lag_dt, lag_flip=lag_flip, corr_model=self.corrModel, q=self.qValue,
                                     params=self.paramSpecs, full_output=True, **self._fit_options())
             self.globalValues = {name: (float(res['params'][name]), float(res['params_err'][name])) for name in glob}
             logger.info('Global parameters estimated on {0} pixels: {1}'.format(corr.shape[0], self.globalValues))
         return dict(self.globalValues)
 
     def ProcessPixels(self, px_loc, num_pixels=1):
-        """Computes the rates of consecutive pixels as functions of time, with DecayRates.rate_timetrace()
+        """Computes the rates of consecutive pixels as functions of time, with CorrModels.rate_timetrace()
 
         The parameters with mode 'global' are estimated first (EstimateGlobalParams()), if they have not been yet
 
@@ -354,7 +354,7 @@ class RateMaps():
 
         Returns
         -------
-        dict with the results of DecayRates.rate_timetrace() (see there), with the pixels on the first axis:
+        dict with the results of CorrModels.rate_timetrace() (see there), with the pixels on the first axis:
             'rate', 'offset', 'rate_err', 'offset_err', 'rss' : arrays [pixel, time]
             'mask' : boolean array [pixel, delay, time], data used in the fits
             'params', 'params_err' : dicts {name: value} of the parameters of the model (arrays [pixel, time] for 'free'
@@ -363,7 +363,7 @@ class RateMaps():
             'times' : indexes of the frames of the correlation maps (the times of the rates)
         """
         corr, lags, lag_flip = self._read_corr([[int(px_loc[0]), int(px_loc[1])]], num_pixels)
-        res = DR.rate_timetrace(corr, lags, dt=self._lag_dt, lag_flip=lag_flip, corr_model=self.corrModel, q=self.qValue,
+        res = CMod.rate_timetrace(corr, lags, dt=self._lag_dt, lag_flip=lag_flip, corr_model=self.corrModel, q=self.qValue,
                                 params=self._fit_params(), full_output=True, **self._fit_options())
         for name, (_, error) in self.globalValues.items():
             res['params_err'][name] = error
@@ -556,7 +556,7 @@ class RateMaps():
         return [[int(r), int(c)] for r in rows for c in cols], 1
 
     def _read_corr(self, px_locs, num_pixels=1):
-        """Reads correlations of pixels, arranged for DecayRates.rate_timetrace()
+        """Reads correlations of pixels, arranged for CorrModels.rate_timetrace()
 
         Parameters
         ----------

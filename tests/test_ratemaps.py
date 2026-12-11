@@ -1,14 +1,14 @@
 """Tests for DSH.RateMaps: rate maps from correlation maps.
 
 Correlation maps are replaced by models with known rates (and parameters), which RateMaps must give back
-(fixture model_corrmaps, conftest.py). The fits themselves are tested in test_decayrates.py."""
+(fixture model_corrmaps, conftest.py). The fits themselves are tested in test_corrmodels.py."""
 import os
 
 import numpy as np
 import pytest
 
 from DSH import Config as cf
-from DSH import DecayRates as DR
+from DSH import CorrModels as CMod
 from DSH import MIfile as MI
 from DSH import RateMaps as RM
 
@@ -19,11 +19,11 @@ def known_velocity(shape=(10, 12)):
 
 
 def parab(q, **values):
-    return lambda displ: DR.g2m1_parab(displ, q, **values)
+    return lambda displ: CMod.g2m1_parab(displ, q, **values)
 
 
 def strexp(beta, **values):
-    return lambda displ: DR.g2m1_strexp(displ, 1.0, beta=beta, **values)
+    return lambda displ: CMod.g2m1_strexp(displ, 1.0, beta=beta, **values)
 
 
 @pytest.fixture
@@ -201,7 +201,7 @@ def test_fit_yrange(rate_corrmaps, fit_corr, yrange):
     res = rate_maps.ProcessPixels([0, 0], v.size)
     mask = res['mask']
     displ = np.abs(v.reshape(-1, 1, 1) * signed_delays(res).reshape(1, -1, 1) / fps) * np.ones(mask.shape)
-    yvalues = DR.g2m1_parab(displ, q) if fit_corr else displ
+    yvalues = CMod.g2m1_parab(displ, q) if fit_corr else displ
     lo = -np.inf if yrange[0] is None else yrange[0]
     hi = np.inf if yrange[1] is None else yrange[1]
     assert mask.any()
@@ -300,7 +300,7 @@ def test_param_pixel(rate_corrmaps, fit_corr):
     """d0 with mode 'pixel': one value per pixel, saved in _rateMap_d0.dat [1, row, column], with its errors"""
     q, v = 4.25, 5 * known_velocity((6, 8))
     d0 = 0.8 + 0.02 * np.arange(v.size).reshape(v.shape) / v.size
-    cm = rate_corrmaps(lambda displ: DR.g2m1_parab(displ, q, d0=d0), v, lags=(1, 2, 4, 8))
+    cm = rate_corrmaps(lambda displ: CMod.g2m1_parab(displ, q, d0=d0), v, lags=(1, 2, 4, 8))
     rate_maps = RM.RateMaps(cm, q_value=q, params={'d0': {'value': 0.9, 'mode': 'pixel', 'bounds': [0.5, 1.0]}},
                             fit_corr=fit_corr)
     rmaps = rate_maps.Compute(return_maps=True)

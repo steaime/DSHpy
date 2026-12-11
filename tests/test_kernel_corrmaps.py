@@ -9,7 +9,7 @@ from DSH import Kernel as K
 from DSH import CorrMaps as CM
 from DSH import MIfile as MI
 from DSH import RateMaps as RM
-from DSH import DecayRates as DR
+from DSH import CorrModels as CMod
 
 
 def gauss_kernel(shape=(7, 7), sigma=(2.0, 2.0), padding=False):
@@ -237,7 +237,7 @@ def _known_velocity(shape=(10, 12)):
 
 
 def _parab(q):
-    return lambda displ: DR.g2m1_parab(displ, q)
+    return lambda displ: CMod.g2m1_parab(displ, q)
 
 
 # ---------------------------------------------------------------- Coarse-grained correlation maps
