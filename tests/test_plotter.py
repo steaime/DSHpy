@@ -11,7 +11,7 @@ import pytest
 
 import DSH
 from DSH import CorrMaps as CM
-from DSH import DecayRates as DR
+from DSH import CorrModels as CMod
 from DSH import DLSfuncs
 from DSH import ImgFilters as IF
 from DSH import Kernel as K
@@ -304,7 +304,7 @@ def test_corr_timetrace(corr_maps, plotter):
     assert len(ax.lines) == 4 and ax.get_xlabel() == r'$\tau$ [images]'
 
 
-# ---------------------------------------------------------------- DecayRates, RateMaps, RatioMaps
+# ---------------------------------------------------------------- CorrModels, RateMaps, RatioMaps
 
 def test_corr_models(plotter):
     fig, ax = plotter.CorrModels(['parabolic', ('strexp', {'beta': 0.6, 'd0': 0.9})], q=2.0)
@@ -313,7 +313,7 @@ def test_corr_models(plotter):
     x = ax.lines[1].get_xdata()
     assert x[0] == 0 and x[-1] == pytest.approx(5.0)  # q*D up to 10
     np.testing.assert_allclose(ax.lines[1].get_ydata(), 0.9 * np.exp(-(2.0 * x) ** 0.6))
-    fig, ax = plotter.CorrModels(DR.CorrModel('affine'), displ=np.linspace(0, 3, 7))
+    fig, ax = plotter.CorrModels(CMod.CorrModel('affine'), displ=np.linspace(0, 3, 7))
     assert len(ax.lines) == 1 and ax.get_legend() is None
     with pytest.raises(ValueError, match='Unknown correlation model'):
         plotter.CorrModels('gauss')
@@ -323,8 +323,8 @@ def test_rate_fit(plotter):
     gamma = np.full(40, 0.5)
     gamma[15:25] = 1.0
     lags = np.array([1, 2, 3, 5, 8])
-    corr = DR.corr_from_rate(gamma, lags, dt=0.5, corr_model='strexp')
-    res = DR.rate_timetrace(corr, lags, dt=0.5, corr_model='strexp', full_output=True)
+    corr = CMod.corr_from_rate(gamma, lags, dt=0.5, corr_model='strexp')
+    res = CMod.rate_timetrace(corr, lags, dt=0.5, corr_model='strexp', full_output=True)
     fig, axes = plotter.RateFit(res, dt=0.5, reference=gamma, reference_label='true')
     assert len(axes) == 2
     np.testing.assert_allclose(axes[0].lines[0].get_ydata(), gamma)
@@ -336,7 +336,7 @@ def test_rate_fit(plotter):
     assert labels[0] == '{0:+.3g}'.format(-8 * 0.5) and labels[-1] == '{0:+.3g}'.format(8 * 0.5)
     fig, axes = plotter.RateFit(res, times=np.arange(40) + 100.0, errors=False)
     assert not axes[0].containers and axes[0].lines[0].get_xdata()[0] == 100.0
-    multi = DR.rate_timetrace(np.stack([corr, corr]), lags, dt=0.5, corr_model='strexp', full_output=True)
+    multi = CMod.rate_timetrace(np.stack([corr, corr]), lags, dt=0.5, corr_model='strexp', full_output=True)
     with pytest.raises(ValueError, match='one timetrace'):
         plotter.RateFit(multi)
 
@@ -346,7 +346,7 @@ def rate_maps(tmp_path, model_corrmaps):
     """RateMaps of maps 2 images apart (fps 10 images/s), with a rate increasing along the columns"""
     shape = (6, 8)
     rate = 0.2 + 0.05 * np.arange(shape[1])[None, :] * np.ones(shape)
-    cm = model_corrmaps(lambda lag: DR.g2m1_strexp(rate * lag / 10.0, 1.0, beta=1.0), shape, lags=(2, 4, 6),
+    cm = model_corrmaps(lambda lag: CMod.g2m1_strexp(rate * lag / 10.0, 1.0, beta=1.0), shape, lags=(2, 4, 6),
                         n_img=12, img_step=2)
     rm = RM.RateMaps(cm, corr_model='strexp', t_range=[1, 5, 1])
     rm.Compute()

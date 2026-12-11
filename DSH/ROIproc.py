@@ -13,7 +13,7 @@ from DSH import MIfile as MI
 from DSH import MIstack as MIs
 from DSH import SharedFunctions as sf
 from DSH import IOfunctions as iof
-from DSH import DecayRates as DR
+from DSH import CorrModels as CMod
 
 logger = logging.getLogger(__name__)
 
@@ -473,12 +473,12 @@ def ComputeRates(cI_file, save_fname=None, save_prefix='rate', cut_prefix_len=2,
 
     Every line of the cI file holds the correlations between the images at time t and t+tau, with tau given
     in time points by the column headers (e.g. 'd5'). Correlations are modeled as c(t, t+tau) = g(D), with D
-    the integral of the decay rate between t and t+tau (see the module DecayRates). The rate is computed:
+    the integral of the decay rate between t and t+tau (see the module CorrModels). The rate is computed:
     - regularized=False (default): time by time, assuming that it changes slowly compared with the decay of
-      the correlations (quasi-stationary assumption: DecayRates.rate_timetrace()). The image times of the
+      the correlations (quasi-stationary assumption: CorrModels.rate_timetrace()). The image times of the
       file are used: sampling can be non-uniform
     - regularized=True: at all times at once, by least squares regularized with a penalty on the roughness of
-      the rate (DecayRates.fit_rate_regularized()): also for rates changing faster than the correlations decay.
+      the rate (CorrModels.fit_rate_regularized()): also for rates changing faster than the correlations decay.
       Needs uniform sampling
 
     The result is saved next to the cI file, in save_fname (default: save_prefix followed by the name of the cI file
@@ -487,12 +487,12 @@ def ComputeRates(cI_file, save_fname=None, save_prefix='rate', cut_prefix_len=2,
     - rate : decay rate, in units of 1/(unit of image times). With the default model (simple exponential decay),
              it is the relaxation rate of the correlations. With flow profiles, it is a velocity, in units of 1/q
     - corr_rms : rms difference between the correlations c(t, t+tau) and those predicted by the rate at all times
-             (DecayRates.corr_from_rate(), with missing rates interpolated). It is of the order of the noise of the
+             (CorrModels.corr_from_rate(), with missing rates interpolated). It is of the order of the noise of the
              correlations where the model describes them, larger where it does not, e.g. where the rate changes too
              fast for the quasi-stationary assumption
     - offset, rate_err, offset_err, rss, num_delays (only if regularized==False) : intercept of the fit at every time,
              standard errors of rate and intercept, sum of squared residuals and number of time delays used
-             (see DecayRates.rate_timetrace())
+             (see CorrModels.rate_timetrace())
     - <name>, <name>_err (only if regularized==False) : value and standard error of every fitted parameter of the
              model (mode 'free': one value per time; 'pixel' or 'global': one value, the same on every line)
 
@@ -501,7 +501,7 @@ def ComputeRates(cI_file, save_fname=None, save_prefix='rate', cut_prefix_len=2,
     cI_file : full path of the cI file: one line per reference time; columns: image index, image time, raw contrast
               (d0), then one column per time delay. Transposed cI files (doDLS(save_transposed=True)) are not supported
     save_fname, save_prefix, cut_prefix_len, delimiter, comment : output file name and format (see AverageG2M1())
-    corr_model, q, params : model and its parameters (see DecayRates.CorrModel and DecayRates.validate_params()).
+    corr_model, q, params : model and its parameters (see CorrModels.CorrModel and CorrModels.validate_params()).
               Default: simple exponential decay ('strexp' with beta=1, q=1). 'strexp' with params={'beta': b}:
               stretched or compressed exponential. 'parabolic', 'affine': flow profiles, with q the scattering vector.
               Parameters can be fitted (only if regularized==False), e.g. params={'beta': {'mode': 'pixel'}}:
@@ -512,17 +512,17 @@ def ComputeRates(cI_file, save_fname=None, save_prefix='rate', cut_prefix_len=2,
               Time delays that are not multiples of ref_step are not used
     regularized : see above
     reg_param, reg_order, corr_range : regularization parameter, order of the finite differences penalized, and
-              range of correlations fitted (see DecayRates.fit_rate_regularized()). Only used if regularized==True
+              range of correlations fitted (see CorrModels.fit_rate_regularized()). Only used if regularized==True
     time_tolerance : relative tolerance on the time between lines, to consider the sampling uniform.
               Only used if regularized==True
-    fit_kw : other parameters of DecayRates.rate_timetrace() (e.g. method, fit_corr, symm_only, conservative_cutoff)
-             or, if regularized==True, of DecayRates.fit_rate_regularized() (e.g. fit_corr, nonneg)
+    fit_kw : other parameters of CorrModels.rate_timetrace() (e.g. method, fit_corr, symm_only, conservative_cutoff)
+             or, if regularized==True, of CorrModels.fit_rate_regularized() (e.g. fit_corr, nonneg)
 
     Returns
     -------
     res : dict with the columns of the output file (1D arrays) and 'fname', the full path of the output file
     """
-    model = DR.CorrModel(corr_model)
+    model = CMod.CorrModel(corr_model)
     cI, times, lag_list = iof.ReadCIfile(cI_file, delimiter=delimiter, comments=comment)
     idx = np.loadtxt(cI_file, delimiter=delimiter, comments=comment, skiprows=1, usecols=0, ndmin=1)
     if len(times) < 2:
@@ -547,17 +547,17 @@ def ComputeRates(cI_file, save_fname=None, save_prefix='rate', cut_prefix_len=2,
         if not sf.AllWithinTolerance(dt, time_tolerance, True):
             raise ValueError('ComputeRates(): regularized=True needs evenly spaced times (times between lines of {0} '
                              'range from {1} to {2})'.format(cI_file, np.min(dt), np.max(dt)))
-        res['rate'] = DR.fit_rate_regularized(corr, lags, dt=np.mean(dt), corr_model=model, q=q, params=params, corr_range=corr_range,
+        res['rate'] = CMod.fit_rate_regularized(corr, lags, dt=np.mean(dt), corr_model=model, q=q, params=params, corr_range=corr_range,
                                               reg_param=reg_param, reg_order=reg_order, **fit_kw)
-        values = DR.validate_params(model, params)
+        values = CMod.validate_params(model, params)
         values = {name: spec['value'] for name, spec in values.items()}
         fitted = []
     else:
-        fit = DR.rate_timetrace(corr, lags, times=times, corr_model=model, q=q, params=params, full_output=True, **fit_kw)
+        fit = CMod.rate_timetrace(corr, lags, times=times, corr_model=model, q=q, params=params, full_output=True, **fit_kw)
         res.update({key: fit[key] for key in ['rate', 'offset', 'rate_err', 'offset_err', 'rss']})
         res['num_delays'] = np.count_nonzero(fit['mask'], axis=0)
         values = fit['params']
-        fitted = DR._names_with_mode(DR.validate_params(model, params), 'free', 'pixel', 'global')
+        fitted = CMod._names_with_mode(CMod.validate_params(model, params), 'free', 'pixel', 'global')
         for name in fitted:
             res[name] = np.broadcast_to(np.asarray(values[name], dtype=float), times.shape).copy()
             res[name + '_err'] = np.broadcast_to(np.asarray(fit['params_err'].get(name, np.nan), dtype=float), times.shape).copy()
@@ -568,8 +568,8 @@ def ComputeRates(cI_file, save_fname=None, save_prefix='rate', cut_prefix_len=2,
     res['corr_rms'] = np.full(len(times), np.nan)
     if np.count_nonzero(valid) > 1:
         rate_interp = np.interp(times, times[valid], rate[valid])
-        # as DecayRates.corr_from_rate(), with parameters that can change with the reference time
-        displ = DR.compute_displ_multilag(np.concatenate([[0.0], rate_interp[1:] * np.diff(times)]), lags, 1.0)
+        # as CorrModels.corr_from_rate(), with parameters that can change with the reference time
+        displ = CMod.compute_displ_multilag(np.concatenate([[0.0], rate_interp[1:] * np.diff(times)]), lags, 1.0)
         cur_values = {}
         for name, val in values.items():
             if np.ndim(val) > 0:

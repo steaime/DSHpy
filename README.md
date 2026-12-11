@@ -76,18 +76,18 @@ cg_rates = RM.RateMaps(cg_maps, corr_model='strexp', params=params).Compute(retu
 
  Every analysis step writes one line when it starts (with its main parameters) and one when it ends (with its run time) in `analysis_log.txt`, in its output folder.
 
- The functions that analyze one time-resolved correlation, e.g. of a region of interest or of a DLS measurement, are in `DecayRates` (`ROIproc.ComputeRates()` applies them to the cI files of `ROIproc.doDLS()`):
+ The functions that analyze one time-resolved correlation, e.g. of a region of interest or of a DLS measurement, are in `CorrModels` (`ROIproc.ComputeRates()` applies them to the cI files of `ROIproc.doDLS()`):
 ```python
-from DSH import DecayRates as DR
+from DSH import CorrModels as CMod
 
 # corr: correlations c(t, t+tau) as an array [lag, time], for delays of lags images (one per row)
 # Relaxation rate as a function of time, fitted time by time (quasi-stationary dynamics)
-rate = DR.rate_timetrace(corr, lags, dt=1/fps, corr_model='strexp')
+rate = CMod.rate_timetrace(corr, lags, dt=1/fps, corr_model='strexp')
 # With the exponent fitted (one value for all times), and all results (errors, delays used, ...)
-res = DR.rate_timetrace(corr, lags, dt=1/fps, corr_model='strexp', params={'beta': {'mode': 'pixel'}},
+res = CMod.rate_timetrace(corr, lags, dt=1/fps, corr_model='strexp', params={'beta': {'mode': 'pixel'}},
                         full_output=True)
 # Fitted at all times at once (regularized least squares): also for fast changes
-rate = DR.fit_rate_regularized(corr, lags, dt=1/fps, corr_model='strexp', reg_param=1e-2)
+rate = CMod.fit_rate_regularized(corr, lags, dt=1/fps, corr_model='strexp', reg_param=1e-2)
 ```
 
  All the figures are made by `Plotter`, with the style of Origin (default), Matlab or matplotlib:
@@ -106,8 +106,8 @@ fig, axes = plotter.RateFit(res, dt=1/fps)   # rate and delays fitted
 | `ImgFilters` | Remove smooth intensity envelopes (e.g. slowly evolving fringes) from speckle images |
 | `Kernel` | Spatial weights used to compute correlation maps |
 | `CorrMaps` | Intensity correlation maps, resolved in space and time; their coarse-graining in space, time and lag |
-| `DecayRates` | Decay rates from one correlation function, or from one time-resolved correlation (a pixel, a region of interest, a DLS measurement): models (flow profiles, stretched or compressed exponentials) with fixed or fitted parameters, inversion into displacements, fits of a constant rate, rate as a function of time (time by time, or all times at once by regularized least squares) |
-| `RateMaps` | Rate maps from correlation maps, applying `DecayRates` to every pixel: velocities (parabolic or affine flow profiles) or relaxation rates (stretched or compressed exponential decays), from displacements or by fitting the correlations, with maps of the fitted parameters of the model. Called `VelMaps` up to version 1.1 |
+| `CorrModels` | Decay rates from one correlation function, or from one time-resolved correlation (a pixel, a region of interest, a DLS measurement): models (flow profiles, stretched or compressed exponentials) with fixed or fitted parameters, inversion into displacements, fits of a constant rate, rate as a function of time (time by time, or all times at once by regularized least squares) |
+| `RateMaps` | Rate maps from correlation maps, applying `CorrModels` to every pixel: velocities (parabolic or affine flow profiles) or relaxation rates (stretched or compressed exponential decays), from displacements or by fitting the correlations, with maps of the fitted parameters of the model. Called `VelMaps` up to version 1.1 |
 | `RatioMaps` | Ratio of two sets of correlation maps, e.g. maps of out-of-plane mean square displacements from correlation maps of light scattered at two angles. Called `NonAffMaps` up to version 1.1 |
 | `ROIproc` | Averages and time correlations on regions of interest (ROIs): static and dynamic light scattering, drift correction, decay rates as a function of time |
 | `SALS` | Small angle light scattering |
