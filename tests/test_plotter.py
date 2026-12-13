@@ -412,7 +412,10 @@ def test_rate_fit(plotter):
     # times not equally spaced: every sample time is in its column of the mask
     times = np.cumsum(np.where(np.arange(40) < 20, 1.0, 4.0))
     fig, axes = plotter.RateFit(res, times=times)
-    x_edges = axes[1].collections[0].get_coordinates()[0, :, 0]
+    mesh = axes[1].collections[0]
+    # QuadMesh.get_coordinates() only exists since matplotlib 3.5
+    coords = mesh.get_coordinates() if hasattr(mesh, 'get_coordinates') else mesh._coordinates
+    x_edges = coords[0, :, 0]
     assert len(x_edges) == 41 and np.all(x_edges[:-1] < times) and np.all(times < x_edges[1:])
     multi = CMod.rate_timetrace(np.stack([corr, corr]), lags, dt=0.5, corr_model='strexp', full_output=True)
     with pytest.raises(ValueError, match='one timetrace'):
