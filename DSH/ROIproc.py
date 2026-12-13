@@ -752,7 +752,7 @@ def ValidateShiftRange(ShiftRange, ImageShape=None, useROI=None, minRange=None, 
                     if couple of integers [margin_x, margin_y] search range is [-margin_x, margin_x, -margin_y, margin_y]
     - ImageShape :  shape of the input images [num_row, num_col], or None
                     if None, the program won't check that the correctly-formatted SearchRange is compatible with image size
-    - useROI :      ROI coordinates, in the form [min_row, min_col, max_row, max_col], or None
+    - useROI :      ROI coordinates, in the form [min_row, min_col, max_row+1, max_col+1], or None
     - minRange, maxRange: positive integers. If specified, limit range to the [minRange, maxRange] interval
                     NOTE: 'shape' validation based on ImageShape and useROI has the priority over minRange
                     
@@ -813,7 +813,7 @@ def CalcCrosscorrMatrix(Image, Reference, SearchRange=1, SearchROI=None, Validat
                           min_y, max_y are minimum and maximum y lags (along rows)
                     if integer, search range is [-margin, margin, -margin, margin]
                     if couple of integers [margin_x, margin_y] search range is [-margin_x, margin_x, -margin_y, margin_y]
-    - SearchROI :   4D vector with ROI definition, in the form [min_row, min_col, max_row, max_col], 
+    - SearchROI :   4D vector with ROI definition, in the form [min_row, min_col, max_row+1, max_col+1], 
                     compatible with ROIproc.ROIboundingBoxes
                     The Reference cropped to SearchROI is compared with the Image cropped to SearchROI shifted by each lag.
                     If None, each element of Xcorr is computed on the whole overlap between the Image and the shifted Reference
@@ -1059,7 +1059,7 @@ def FindCrosscorrPeak(Image, Reference, SearchRange, SearchROI=None, SubgridShap
                           min_y, max_y are minimum and maximum y lags (along rows)
                     if integer, search range is [-margin, margin, -margin, margin]
                     if couple of integers [margin_x, margin_y] search range is [-margin_x, margin_x, -margin_y, margin_y]
-    - SearchROI :   None, 4D vector with ROI definition, in the form [min_row, min_col, max_row, max_col], 
+    - SearchROI :   None, 4D vector with ROI definition, in the form [min_row, min_col, max_row+1, max_col+1], 
                     compatible with ROIproc.ROIboundingBoxes
     - SubgridShape: None or couple of int (M,N). Eventually divide the validated SearchROI into a grid of MxN ROIs
                     (M ROIs along x axis, N along y axis), and process drifts independently in each subROI, 
