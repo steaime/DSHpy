@@ -36,9 +36,11 @@ def _to_ini_str(value):
     str() of a container uses repr() of its items, and since NumPy 2.0 the repr of
     a NumPy scalar is e.g. 'np.int64(5)' instead of '5', which SharedFunctions.StrParse()
     cannot read back. NumPy items in containers are therefore converted to built-in types.
+    NumPy arrays are written as lists: str() of an array separates its items with spaces and
+    summarizes arrays of more than 1000 items with '...'.
     Values that are not containers are written with str(), as before.
     """
-    if isinstance(value, (list, tuple, dict)):
+    if isinstance(value, (list, tuple, dict, np.ndarray)):
         return str(_to_builtin(value))
     return str(value)
 
@@ -267,10 +269,7 @@ class Config():
     
     def CountSections(self):
         return len(self.config.sections())
-    
-    def GetSections(self):
-        return self.config.sections()
-    
+
     def CountKeys(self):
         return np.sum([len(self.config._sections[s].keys()) for s in self.config.sections()])
     

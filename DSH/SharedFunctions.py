@@ -101,7 +101,9 @@ def CheckCastOverflow(data, target_dtype, context='', stacklevel=4):
                     prefix, n_nonfinite, target), stacklevel)
                 return True
         info = np.iinfo(target)
-        mn, mx = np.min(src), np.max(src)
+        # Python scalars: exact comparisons. With NumPy 2, a NumPy float compared with a Python int converts
+        # the int to the float type: np.float32(2**31) > 2147483647 is False (2147483647 becomes 2**31)
+        mn, mx = np.min(src).item(), np.max(src).item()
         if mn < info.min or mx > info.max:
             WarnOverflowRisk('{0}values in range [{1}, {2}] do not fit in {3} (range [{4}, {5}]): '
                              'out-of-range values will wrap around'.format(prefix, mn, mx, target, info.min, info.max), stacklevel)
@@ -263,13 +265,15 @@ def ValidateRange(Range, MaxVal, MinVal=None, replaceNone=True):
 
     Returns
     -------
-    valid range, in the form [min, max, step]
+    valid range, in the form [min, max, step]: a new list (Range is not modified, and can be a tuple)
     """
     if Range is None:
         if replaceNone:
             return [MinVal, MaxVal, 1]
         else:
             return None
+    # a copy: the range given is never modified
+    Range = list(Range)
     if MinVal is not None:
         if (Range[0] < MinVal):
             Range[0] = MinVal
@@ -605,20 +609,40 @@ def _LogValueStr(value, max_items=8):
         return '[{0}, {1}, {2}, ..., {3}] ({4} values)'.format(value[0], value[1], value[2], value[-1], len(value))
     return str(value)
 
+def _OneLine(text):
+    """str(text) on one line: line breaks are replaced by spaces"""
+    return ' '.join(str(text).splitlines())
+
 def WriteAnalysisLog(folder, step, status, message=''):
     """Appends one line to the analysis log (analysis_log.txt) of a folder, which is created if needed
 
+    The log is written on a best-effort basis: if it cannot be written (e.g. read-only folder or file),
+    a warning is logged (logging) and nothing is raised, so that the log never changes the outcome of an analysis.
+    Line breaks in step, status and message are replaced by spaces: one line per entry.
+
     Parameters
     ----------
-    folder : output folder of the analysis
+    folder : output folder of the analysis ('' for the current folder)
     step : name of the analysis step (e.g. 'CorrMaps.Compute')
     status : 'started', 'completed', 'failed', 'note', ...
     message : text written after the status
+
+    Returns
+    -------
+    True if the line was written, False otherwise
     """
-    CheckCreateFolder(folder)
-    line = '{0}  {1:<28s} {2:<10s} {3}'.format(NowToStr('%Y-%m-%d %H:%M:%S'), str(step), str(status), str(message)).rstrip()
-    with open(os.path.join(folder, ANALYSIS_LOG_FNAME), 'a', encoding='utf-8') as fh:
-        fh.write(line + '\n')
+    if folder == '':
+        folder = '.'
+    line = '{0}  {1:<28s} {2:<10s} {3}'.format(NowToStr('%Y-%m-%d %H:%M:%S'), _OneLine(step), _OneLine(status), _OneLine(message)).rstrip()
+    fname = os.path.join(folder, ANALYSIS_LOG_FNAME)
+    try:
+        CheckCreateFolder(folder)
+        with open(fname, 'a', encoding='utf-8') as fh:
+            fh.write(line + '\n')
+    except OSError as err:
+        logger.warning('Analysis log {0} could not be written ({1}: {2}). Entry not logged: {3}'.format(fname, type(err).__name__, err, line))
+        return False
+    return True
 
 class _AnalysisStep():
     """Analysis step being logged by LogAnalysisStep"""
@@ -639,6 +663,8 @@ def LogAnalysisStep(folder, step, params=None):
 
     Writes one line when the step starts (with params), one when it ends (with the run time) or fails
     (with the error, which is raised again). Lines are appended: the file keeps the history of the folder.
+    The log is written on a best-effort basis (see WriteAnalysisLog): if it cannot be written, a warning is
+    logged, and neither the result of the step nor the error it raises change.
 
         with sf.LogAnalysisStep(out_folder, 'RateMaps.Compute', {'corr_model': 'strexp'}) as log_step:
             ...
@@ -646,7 +672,7 @@ def LogAnalysisStep(folder, step, params=None):
 
     Parameters
     ----------
-    folder : output folder of the analysis (created if needed)
+    folder : output folder of the analysis (created if needed; '' for the current folder)
     step : name of the step, e.g. 'CorrMaps.Compute'
     params : None, or dict of the main parameters of the step, written on the first line
     """

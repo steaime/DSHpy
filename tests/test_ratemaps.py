@@ -116,6 +116,71 @@ def test_displacements_and_gradients(rate_corrmaps):
     assert 'RateMaps.CalcDisplacements' in log and 'RateMaps.CalcGradients' in log
 
 
+def test_gradients_of_maps_coarse_grained_with_bin_y_not_bin_x(rate_corrmaps, tmp_path):
+    """Regression: CalcGradients() took the pixel size along x (bin_x times the size of the pixels of the images)
+    also along y: with maps coarse-grained with bin_y != bin_x, gradients along y were bin_y/bin_x times too large"""
+    q, v = 4.25, known_velocity((24, 24))
+    cm = rate_corrmaps(parab(q), v)
+    for bin_y, bin_x in [(4, 2), (2, 4)]:
+        cg = cm.CoarseGrain(str(tmp_path / 'cg_{0}x{1}'.format(bin_y, bin_x)), bin_x=bin_x, bin_y=bin_y, n_threads=1)
+        rate_maps = RM.RateMaps(cg, q_value=q)
+        rate_maps.Compute()
+        rate_maps.CalcGradients(axis=(1, 2))
+        meta = rate_maps.GetMetadata()
+        assert meta['px_size'] == bin_x and meta['shape'] == [12, 24 // bin_y, 24 // bin_x]
+        for axis, slope in [(1, 0.005), (2, 0.002)]:  # d/d(row), d/d(column), per unit length
+            grad = MI.MIfile(os.path.join(cg.outFolder, '_rateMap_grad{0}.dat'.format(axis)), meta).Read()
+            np.testing.assert_allclose(grad, slope, atol=1e-4, err_msg='bin_y={0}, bin_x={1}, axis {2}'.format(bin_y, bin_x, axis))
+        cg.CloseMaps()
+    cm.CloseMaps()
+
+
+def test_gradients_of_one_frame(rate_corrmaps):
+    """Regression: CalcGradients() of rate maps with one frame (t_range) failed (ValueError of numpy.gradient, which
+    needs two points), without computing the gradients along the other axes. Now that axis is skipped, with a warning"""
+    q, v = 4.25, known_velocity()
+    rate_maps = RM.RateMaps(rate_corrmaps(parab(q), v), q_value=q, t_range=[5, 6])
+    rate_maps.Compute()
+    with pytest.warns(UserWarning, match='only one frame'):
+        rate_maps.CalcGradients()
+    out, meta = rate_maps.outFolder, rate_maps.GetMetadata()
+    assert not os.path.isfile(os.path.join(out, '_rateMap_grad0.dat'))
+    np.testing.assert_allclose(MI.MIfile(os.path.join(out, '_rateMap_grad1.dat'), meta).Read(), 0.005, atol=1e-4)
+    np.testing.assert_allclose(MI.MIfile(os.path.join(out, '_rateMap_grad2.dat'), meta).Read(), 0.002, atol=1e-4)
+    assert 'only one frame' in open(os.path.join(out, 'analysis_log.txt')).read()
+
+
+def test_t_range(rate_corrmaps):
+    """t_range can be a list or a tuple (regression: AttributeError with (start, stop)), and the list given is never
+    modified (regression: a stop < 0 was replaced in it). A stop beyond the last frame is the last frame (regression:
+    the rates had frames beyond the maps). An empty t_range raises ValueError"""
+    q, v = 4.25, known_velocity((6, 8))
+    cm = rate_corrmaps(parab(q), v)
+    for t_range in [(2, 30, 3), [2, 30, 3], [2, -1, 3]]:
+        rate_maps = RM.RateMaps(cm, q_value=q, t_range=t_range)
+        res = rate_maps.ProcessPixels([1, 2])
+        assert rate_maps.tRange == [2, 12, 3] and rate_maps.GetShape() == [4, 6, 8]
+        np.testing.assert_array_equal(res['times'], [2, 5, 8, 11])
+        np.testing.assert_allclose(res['rate'], v[1, 2], rtol=1e-3)
+    assert t_range == [2, -1, 3]
+    assert RM.RateMaps(cm, q_value=q, t_range=(3, 7)).GetShape() == [4, 6, 8]
+    for t_range in [[5, 5], [12, 20], [3, 8, 0]]:
+        with pytest.raises(ValueError, match='no frames'):
+            RM.RateMaps(cm, q_value=q, t_range=t_range).Compute()
+
+
+def test_process_pixels_beyond_the_maps(rate_corrmaps):
+    """Regression: ProcessPixels() with pixels beyond the last one of the maps gave the rates of the first pixels
+    of the next frame (or failed reading beyond the end of the file). Now it raises ValueError"""
+    q, v = 4.25, known_velocity((6, 8))
+    rate_maps = RM.RateMaps(rate_corrmaps(parab(q), v), q_value=q, t_range=[0, 10])
+    res = rate_maps.ProcessPixels([5, 6], 2)
+    np.testing.assert_allclose(res['rate'], np.broadcast_to(v[5, 6:].reshape(-1, 1), res['rate'].shape), rtol=1e-3)
+    for px_loc, num_pixels in [([5, 7], 2), ([0, 0], 49), ([6, 0], 1), ([0, 8], 1), ([-1, 0], 1), ([0, 0], 0)]:
+        with pytest.raises(ValueError, match='within the maps'):
+            rate_maps.ProcessPixels(px_loc, num_pixels)
+
+
 def test_image_step(rate_corrmaps):
     """Regression: with correlation maps computed every 2 images (imgRange step 2), rates were
     4 times too small (time delays were multiplied by the step squared).

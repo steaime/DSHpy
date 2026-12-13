@@ -49,8 +49,11 @@ def _set_log_file(folder, suffix=''):
 def main():
     """Command-line entry point (installed as `dsh-corrmaps`).
 
-    Usage: dsh-corrmaps [config1.ini config2.ini ...] [-silent] [-skip_cmap] [-skip_vmap]
+    Usage: dsh-corrmaps [config1.ini config2.ini ...] [-silent] [-skip_cmap] [-skip_rmap]
                         [-skip_displ] [-skip_grad] [-skip_ratio] [--log_suffix SUFFIX]
+    -skip_cmap, -skip_rmap, -skip_displ, -skip_grad, -skip_ratio skip the correlation maps, the rate maps,
+    the displacements, the gradients and the ratio maps. -skip_vmap (velocity maps, up to version 1.1)
+    is a deprecated alias of -skip_rmap.
     Without configuration files, the default DSH/config/serial_corrmap_config.ini is used.
     The log of each analysis is written to DSH[SUFFIX].log in its output folder.
     When done, the root logger is restored as it was before the call.
@@ -89,7 +92,12 @@ def _run():
                 param_kw = None
     if (len(inp_fnames)<=0):
         inp_fnames = [os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config', 'serial_corrmap_config.ini')]
-    
+    # -skip_vmap (velocity maps, up to version 1.1): deprecated alias of -skip_rmap
+    if ('-skip_vmap' in cmd_list):
+        if ('-silent' not in cmd_list):
+            print('Warning: -skip_vmap is deprecated, use -skip_rmap')
+        cmd_list.append('-skip_rmap')
+
     if ('-silent' not in cmd_list):
         print('\n\nBATCH CORRELATION MAP CALCULATOR\nWorking on {0} input files'.format(len(inp_fnames)))
     
@@ -106,7 +114,7 @@ def _run():
         lag_list = conf.Get('global', 'lag_list', [], int)
         froot = conf.Get('global', 'root', '')
         
-        if ('-skip_cmap' not in cmd_list) or ('-skip_vmap' not in cmd_list) or ('-skip_displ' not in cmd_list) or ('-skip_grad' not in cmd_list):
+        if ('-skip_cmap' not in cmd_list) or ('-skip_rmap' not in cmd_list) or ('-skip_displ' not in cmd_list) or ('-skip_grad' not in cmd_list):
             
             # Loop through all 'input_N' sections of the configuration file
             for cur_sec in conf.GetSections():
@@ -134,7 +142,7 @@ def _run():
                             print('    - Computing correlation maps (multiprocess mode to be implemented)')
                         corr_maps.Compute(silent=True, return_maps=False)
                         
-                    if (('-skip_vmap' not in cmd_list) or ('-skip_displ' not in cmd_list) or ('-skip_grad' not in cmd_list)):
+                    if (('-skip_rmap' not in cmd_list) or ('-skip_displ' not in cmd_list) or ('-skip_grad' not in cmd_list)):
 
                         # Options of the rate maps: section [ratemap_parameters]. Rate maps are saved with the correlation maps
                         rmap_kw = RateMaps._get_kw_from_config(conf, section='ratemap_parameters')
@@ -142,7 +150,7 @@ def _run():
                         rate_maps = RateMaps.RateMaps(corr_maps, **rmap_kw)
 
                     # Calculate rate maps
-                    if ('-skip_vmap' not in cmd_list):
+                    if ('-skip_rmap' not in cmd_list):
 
                         if (num_proc == 1):
                             if ('-silent' not in cmd_list):

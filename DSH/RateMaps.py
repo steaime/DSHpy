@@ -143,7 +143,8 @@ class RateMaps():
                  'pixel' (one value per pixel), 'global' (one value for all pixels and times, estimated on
                  global_sample pixels before the analysis: see EstimateGlobalParams()).
                  Default: d0=1, baseline=0, beta=1, all fixed
-        t_range : restrict the analysis to frames [start, stop, step] of the correlation maps. If None, all frames
+        t_range : restrict the analysis to frames [start, stop, step] of the correlation maps (list or tuple; stop < 0
+                  or beyond the last frame: up to the last frame). If None, all frames. ValueError if it has no frames
         out_folder : folder of the output files. If None, the folder of the correlation maps
         both_signs : if True, fit correlations of every time t with both earlier and later times (c(t-tau, t)
                      and c(t, t+tau)), so that the rates are centered on t. This needs lag times multiple of the
@@ -163,7 +164,8 @@ class RateMaps():
         self.corr_maps = corr_maps
         self.outFolder = corr_maps.outFolder if out_folder is None else out_folder
         self.qValue = float(q_value)
-        self.tRange = t_range
+        # copy (also of a tuple): the range given is never modified
+        self.tRange = None if t_range is None else list(t_range)
         self.bothSigns = bool(both_signs)
         self.signedLags = bool(signed_lags)
         self.symmOnly = bool(symm_only)
@@ -350,7 +352,8 @@ class RateMaps():
         Parameters
         ----------
         px_loc : [row, column] of the first pixel
-        num_pixels : number of consecutive pixels to process (in row-major order, from px_loc)
+        num_pixels : number of consecutive pixels to process (in row-major order, from px_loc), at least 1.
+                     ValueError if they go beyond the last pixel of the maps
 
         Returns
         -------
@@ -362,7 +365,13 @@ class RateMaps():
             'lags', 'lag_flip', 'delays' : time delays, arranged as the rows of mask
             'times' : indexes of the frames of the correlation maps (the times of the rates)
         """
-        corr, lags, lag_flip = self._read_corr([[int(px_loc[0]), int(px_loc[1])]], num_pixels)
+        row, col, num_pixels = int(px_loc[0]), int(px_loc[1]), int(num_pixels)
+        n_rows, n_cols = self.ImageShape()
+        # pixels beyond the last one would be read in the next frame of the correlation maps
+        if not (0 <= row < n_rows and 0 <= col < n_cols and 1 <= num_pixels <= n_rows * n_cols - (row * n_cols + col)):
+            raise ValueError('RateMaps.ProcessPixels(): {0} pixels from [{1}, {2}]: there must be at least one, all within '
+                             'the maps ({3} rows, {4} columns)'.format(num_pixels, row, col, n_rows, n_cols))
+        corr, lags, lag_flip = self._read_corr([[row, col]], num_pixels)
         res = CMod.rate_timetrace(corr, lags, dt=self._lag_dt, lag_flip=lag_flip, corr_model=self.corrModel, q=self.qValue,
                                 params=self._fit_params(), full_output=True, **self._fit_options())
         for name, (_, error) in self.globalValues.items():
@@ -470,21 +479,31 @@ class RateMaps():
         Parameters
         ----------
         axis : None, int or tuple of ints: axes of the maps [time, row, column] along which gradients are computed.
-               None: all axes. Gradients are per unit time (axis 0) or per unit length (axes 1 and 2, with the pixel size)
+               None: all axes. Gradients are per unit time (axis 0) or per unit length (axes 1 and 2, with the pixel size).
+               Axes with only one frame (or pixel) are skipped, with a warning (a gradient needs two points)
         """
         if axis is None:
             axis = (0, 1, 2)
         elif np.ndim(axis) == 0:
             axis = (int(axis),)
         axis = tuple(int(a) % 3 for a in axis)
-        with sf.LogAnalysisStep(self.outFolder, 'RateMaps.CalcGradients', {'axis': list(axis)}):
+        # Pixel size of the maps: along x (columns). Maps coarse-grained with bin_y != bin_x (CorrMaps.CoarseGrain())
+        # have pixels bin_y/bin_x times larger along y (rows)
+        bin_y, bin_x = CM._coarsegrain_bins(self.corr_maps.coarseGrain)
+        with sf.LogAnalysisStep(self.outFolder, 'RateMaps.CalcGradients', {'axis': list(axis)}) as log_step:
             for map_name, prefix in [('rate', '_rateMap'), ('displ', '_displMap')]:
                 if (map_name == 'displ' and not os.path.isfile(self._map_fname('displ'))):
                     continue
                 cur_mifile = self.GetMaps(map_name)
                 map_data = cur_mifile.Read(closeAfter=True)
-                spacing = [1.0/cur_mifile.GetFPS(), cur_mifile.GetPixelSize(), cur_mifile.GetPixelSize()]
+                px_size = cur_mifile.GetPixelSize()
+                spacing = [1.0/cur_mifile.GetFPS(), px_size * bin_y / bin_x, px_size]
                 for cur_ax in axis:
+                    if map_data.shape[cur_ax] < 2:
+                        msg = 'no gradient of the {0} maps along axis {1}: they have only one {2}'.format(map_name, cur_ax, 'frame' if cur_ax == 0 else 'pixel')
+                        warnings.warn(msg, UserWarning, stacklevel=2)
+                        log_step.Note(msg)
+                        continue
                     grad = np.gradient(map_data, spacing[cur_ax], axis=cur_ax)
                     MI.MIfile(os.path.join(self.outFolder, prefix + '_grad' + str(cur_ax) + '.dat'), cur_mifile.GetMetadata()).WriteData(grad)
 
@@ -500,7 +519,13 @@ class RateMaps():
             raise IOError('No correlation maps with nonzero lag found in folder ' + str(self.corr_maps.outFolder))
         ref_mifile = cmap_stack.MIfiles[cmap_stack.IdxList.index(self.lagList[0])]
         cmap_shape = [int(s) for s in ref_mifile.GetShape()]
-        self.tRange = [int(t) for t in ref_mifile.Validate_zRange(self.tRange)]
+        t_range = [int(t) for t in ref_mifile.Validate_zRange(None if self.tRange is None else list(self.tRange))]
+        # there are no frames beyond the last frame of the correlation maps
+        t_range[1] = min(t_range[1], cmap_shape[0])
+        if (t_range[2] < 1 or len(range(*t_range)) == 0):
+            raise ValueError('RateMaps: no frames in t_range ' + str(self.tRange) + ' (the correlation maps have ' +
+                             str(cmap_shape[0]) + ' frames)')
+        self.tRange = t_range
         # Correlation maps have one frame every imgStep images, while lag times are in image units
         self._imgStep = int(self.corr_maps.imgRange[2])
         self._corrFPS = ref_mifile.GetFPS()

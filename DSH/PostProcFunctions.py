@@ -5,7 +5,6 @@ import numpy as np
 from scipy import ndimage as nd
 
 from DSH import SharedFunctions as sf
-from DSH import ROIproc as rp
 
 logger = logging.getLogger(__name__)
 

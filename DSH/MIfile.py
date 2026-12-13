@@ -3,7 +3,6 @@ import numpy as np
 import struct
 import collections
 import logging
-import warnings
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -221,6 +220,11 @@ def ValidateROI(ROI, ImageShape, replaceNone=False):
               width and/or height can be -1 to signify till the end of the image
     ImageShape : shape of image [row_number, column_number]
     replaceNone : if True, converts None input into full image range
+
+    Returns
+    -------
+    [topleftx, toplefty, width, height]: a new list (ROI is not modified, and can be a tuple).
+    None if ROI is None and replaceNone is False
     """
     if (ROI is None):
         if replaceNone:
@@ -228,6 +232,8 @@ def ValidateROI(ROI, ImageShape, replaceNone=False):
         else:
             return None
     else:
+        # a copy: the ROI given is never modified
+        ROI = list(ROI)
         assert (ROI[0] >= 0 and ROI[0] < ImageShape[1]), 'Top left coordinate (' + str(ROI[0]) + ') must be in the range [0,' + str(ImageShape[1]-1) + ')'
         assert (ROI[1] >= 0 and ROI[1] < ImageShape[0]), 'Top left coordinate (' + str(ROI[1]) + ') must be in the range [0,' + str(ImageShape[0]-1) + ')'
         if (ROI[2] < 0):
@@ -292,15 +298,33 @@ def ReadBinary(fname, shape, px_format, offset=0, endian=''):
         logger.warning('DSH.MIfile.ReadBinary WARNING: binary file {0} not found. None returned'.format(fname))
         return None
 
+def _pack_header_entry(elem):
+    """Bytes of one entry of a binary header (see WriteBinary)"""
+    if isinstance(elem, (bytes, bytearray)):
+        return bytes(elem)
+    if isinstance(elem, dict):
+        fmt, value = elem['format'], elem['value']
+    elif isinstance(elem, str):
+        # format without values, e.g. '16x' (16 pad bytes)
+        return struct.pack(elem)
+    else:
+        fmt, value = elem
+    if isinstance(value, (list, tuple)):
+        return struct.pack(fmt, *value)
+    return struct.pack(fmt, value)
+
 def WriteBinary(fname, data, data_format, hdr_list=None):
     """Write data to file
-    
+
     Parameters
     ----------
     fname : str, full path to file
     data : numpy ndarray with data to be written
-    px_format : char with pixel format (see _data_types)
-    hdr_list : list with data to be written at the beginning of the binary file
+    data_format : char with pixel format (see _data_types)
+    hdr_list : None, or list of entries written at the beginning of the binary file, before data. Each entry is
+               a dict {'format': struct format, 'value': value} (as the WriteHeader of MIfile.OpenForWriting()),
+               a pair (struct format, value), a struct format without values (e.g. '16x': 16 pad bytes) or bytes.
+               value can be a list or tuple for formats with several values (e.g. ('2h', (1, 2)))
     """
     data = np.asarray(data)
     with open(fname, 'wb') as fwrite:
@@ -308,7 +332,7 @@ def WriteBinary(fname, data, data_format, hdr_list=None):
             buf = bytes()
             logger.debug('writing {0} elements to binary header'.format(len(hdr_list)))
             for elem in hdr_list:
-                buf += struct.pack(elem)
+                buf += _pack_header_entry(elem)
             fwrite.write(buf)
         sf.CheckCastOverflow(data, _data_types[data_format],
                              context='MIfile.WriteBinary({0}, px_format={1})'.format(os.path.basename(str(fname)), data_format))
@@ -381,8 +405,10 @@ class MIfile():
         self.FileName = FileName
         self.ReadFileHandle = None
         self.WriteFileHandle = None
-        # if True, every read checks that it starts within the file (CountBytes()). Reads past the end
-        # of the file raise IOError anyway
+        # name of the file open for writing (it can be another file than FileName, see OpenForWriting())
+        self.WritingFileName = None
+        # if True, every read also checks that it starts within the file (CountBytes()). Image indexes
+        # out of [0, ImageNumber()) and reads past the end of the file raise IOError anyway
         self.debugMode = False
         logger.debug('MIfile object created with filename ' + str(FileName))
         if (MetaData is None and FileName is not None):
@@ -433,20 +459,22 @@ class MIfile():
         ----------
         zRange : image index range, 0-based [minimum, maximum, step]
                 if None, all images will be read
+                Images out of the file raise IOError. An empty range (e.g. [5, 3]) gives no image
         cropROI : Region Of Interest to be read
                 if None, full images will be read
-        
+
         Returns
         -------
         res_3D : 3D numpy array
         """
-        self.OpenForReading()
         zRange = self.Validate_zRange(zRange)
-        if (zRange[2] == 1 and cropROI is None and self.gapBytes==0):
-            res_3D = self.GetStack(start_idx=zRange[0], imgs_num=zRange[1]-zRange[0])
+        # image indexes are checked before reading
+        z_list = self._image_range(zRange)
+        self.OpenForReading()
+        if (len(z_list) > 0 and z_list.step == 1 and cropROI is None and self.gapBytes==0):
+            res_3D = self.GetStack(start_idx=z_list.start, imgs_num=len(z_list))
         else:
             # output allocated once, filled image by image
-            z_list = range(int(zRange[0]), int(zRange[1]), int(zRange[2]))
             roi = [int(v) for v in self.ValidateROI(cropROI, replaceNone=True)]
             res_3D = np.empty((len(z_list), roi[3], roi[2]), dtype=_native_dtype(self.PixelFormat, self.Endianness))
             band = None
@@ -497,12 +525,15 @@ class MIfile():
                       If None, buf_indexes = [0, 1, ..., buffer.shape[0]-1]
         buffer_crop : if True, assume that images in buffer need to be cropped to specific ROI
                       otherwise, assume that images in buffer are already cropped to specific ROI
+
+        Raises IOError if the image is not in the file (and not in the buffer)
         """
         img_idx = int(img_idx)
         if (img_idx<0):
-            # int(): ImgNumber is np.uint64, and a negative int cannot be added to it (NumPy 2)
             img_idx += int(self.ImgNumber)
         idx_in_buffer = ValidateBufferIndex(img_idx, buffer, buf_indexes)
+        if (idx_in_buffer is None):
+            self._check_image_indexes(img_idx, img_idx)
         if (cropROI is None):
             if (idx_in_buffer is None):
                 return self.GetStack(start_idx=img_idx, imgs_num=1).reshape(self.ImgHeight, self.ImgWidth)
@@ -530,16 +561,22 @@ class MIfile():
         ----------
         start_idx : index of the first image, 0-based
         imgs_num : number of images to read. If -1, read until the end of the file
-        
+                   (no image if start_idx is beyond it)
+
         Returns
         -------
         3D numpy array with shape [num_images , image_height (row number) , image_width (column number)]
+
+        Raises IOError if some of the images are not in the file
         """
-        start_idx = int(start_idx)
+        start_idx, imgs_num = int(start_idx), int(imgs_num)
         if (imgs_num < 0):
-            imgs_num = self.ImgNumber - start_idx
+            imgs_num = max(int(self.ImgNumber) - start_idx, 0)
+        if (imgs_num == 0):
+            return np.empty((0, self.ImgHeight, self.ImgWidth), dtype=_native_dtype(self.PixelFormat, self.Endianness))
+        self._check_image_indexes(start_idx, start_idx + imgs_num - 1)
         res_arr = self._read_pixels(px_num=imgs_num * self.PxPerImg, seek_pos=self._get_offset(img_idx=start_idx))
-        return res_arr.reshape(int(imgs_num), self.ImgHeight, self.ImgWidth)
+        return res_arr.reshape(imgs_num, self.ImgHeight, self.ImgWidth)
     
     def zAverage(self, zRange=None, cropROI=None, memSave=False):
         """Calculate z average from MIfile stack
@@ -581,8 +618,11 @@ class MIfile():
         -------
         If only one pixel was asked, single 1D array
         Otherwise, 2D array, one row per pixel
+
+        Raises IOError if some of the images are not in the file, IndexError if a pixel is out of the image
         """
-        list_z = np.arange(*[int(v) for v in self.Validate_zRange(zRange)])
+        # image indexes are checked before mapping the file
+        list_z = np.asarray(self._image_range(self.Validate_zRange(zRange)), dtype=np.int64)
         if (type(pxLocs[0]) not in [list, tuple, np.ndarray]):
             pxLocs = [pxLocs]
         res = np.empty((len(pxLocs), len(list_z)))
@@ -590,8 +630,12 @@ class MIfile():
             # the file is mapped in memory: only the pages holding the requested pixels are read
             px_idx = self._pixel_index([loc[0] for loc in pxLocs], [loc[1] for loc in pxLocs])
             pixels = self._map_pixels()
-            res[:] = pixels[list_z[:, None], px_idx[None, :]].T
-            del pixels
+            try:
+                res[:] = pixels[list_z[:, None], px_idx[None, :]].T
+            finally:
+                # the file is released also after an error (on Windows, a mapped file cannot be
+                # deleted or overwritten, and the traceback of the error would keep it mapped)
+                del pixels
         if (len(pxLocs) == 1):
             return res.flatten()
         else:
@@ -599,7 +643,12 @@ class MIfile():
     
     def Export(self, mi_filename, metadata_filename, zRange=None, cropROI=None):
         """Export a chunk of MIfile to a second file
-        
+
+        The exported file has no header and no gaps between images, and it is written with the byte order
+        of this computer: its metadata have hdr_len = 0, gap_bytes = 0 and an empty endian. The keys that
+        describe the source file only (filename, and stack_shape and idx_list of a merged file) are not exported.
+        zRange and cropROI are validated (and the images read) before the output files are written.
+
         Parameters
         ----------
         mi_filename : filename of the exported MIfile
@@ -607,11 +656,14 @@ class MIfile():
         zRange : range of images to be exported. if None, all images will be exported
         cropROI : ROI to be exported. if None, full images will be exported
         """
-        self.OpenForWriting(mi_filename)
         mi_chunk = self.Read(zRange, cropROI)
         exp_meta = self.GetMetadata().copy()
+        for key in ['filename', 'stack_shape', 'idx_list']:
+            exp_meta.pop(key, None)
         exp_meta['hdr_len'] = 0
         exp_meta['gap_bytes'] = 0
+        # the data are written with the byte order of this computer (see _write_array)
+        exp_meta['endian'] = ''
         exp_meta['shape'] = list(mi_chunk.shape)
         if ('fps' in exp_meta):
             val_zRange = self.Validate_zRange(zRange)
@@ -619,8 +671,12 @@ class MIfile():
         exp_config = cf.Config()
         exp_config.Import(exp_meta, section_name='MIfile')
         exp_config.Export(metadata_filename)
-        self.WriteData(mi_chunk)
-    
+        # own file handle: the file handles of this MIfile are left as they are
+        with open(mi_filename, 'wb') as fh:
+            _write_array(fh, mi_chunk, self.PixelFormat, max_chunk_elems=self.MaxBufferSize)
+        logger.debug('MIfile.Export: ndarray of shape ' + str(mi_chunk.shape) + ' read from MIfile ' + str(self.FileName) +
+                     ' written to MIfile ' + str(mi_filename))
+
     def OpenForWriting(self, fName=None, WriteHeader=None, appendMode=False):
         """Open image for writing
         
@@ -639,8 +695,9 @@ class MIfile():
             else:
                 self.WriteFileHandle = open(fName, 'wb')
                 logger.debug('MIfile ' + str(fName) + ' opened for writing')
+            self.WritingFileName = fName
         else:
-            logger.debug('MIfile ' + str(fName) + ' was already open')
+            logger.debug('MIfile ' + str(self.WritingFileName) + ' was already open')
         if (WriteHeader is not None):
             buf = bytes()
             for elem_hdr in WriteHeader:
@@ -661,23 +718,27 @@ class MIfile():
         appendMode : if the file is not open yet, open it for appending instead of overwriting it
         """
         data_arr = np.asarray(data_arr)
+        # the file written is the one already open for writing, if any (see OpenForWriting())
+        out_fname = self.WritingFileName if self.IsOpenWriting() else self.FileName
         sf.CheckCastOverflow(data_arr, _data_types[self.PixelFormat],
-                             context='MIfile.WriteData({0}, px_format={1})'.format(os.path.basename(str(self.FileName)), self.PixelFormat))
+                             context='MIfile.WriteData({0}, px_format={1})'.format(os.path.basename(str(out_fname)), self.PixelFormat))
         self.OpenForWriting(appendMode=appendMode)
+        out_fname = self.WritingFileName
         _write_array(self.WriteFileHandle, data_arr, self.PixelFormat, max_chunk_elems=self.MaxBufferSize)
-        logger.debug('ndarray of shape ' + str(data_arr.shape) + ' successfully written to MIfile ' + str(self.FileName))
+        logger.debug('ndarray of shape ' + str(data_arr.shape) + ' successfully written to MIfile ' + str(out_fname))
         if (closeAfter):
+            logger.debug('MIfile ' + str(out_fname) + ' closing after writing')
             self.Close(write=True, read=False)
-            logger.debug('MIfile ' + str(self.FileName) + ' closing after writing')
         else:
             self.WriteFileHandle.flush()
-            logger.debug('MIfile ' + str(self.FileName) + ' flushing without closing after writing')
+            logger.debug('MIfile ' + str(out_fname) + ' flushing without closing after writing')
 
     def Close(self, read=True, write=True):
         if (write and self.WriteFileHandle is not None):
             logger.debug('MIfile closed writing file handle')
             self.WriteFileHandle.close()
             self.WriteFileHandle = None
+            self.WritingFileName = None
         if (read and self.ReadFileHandle is not None):
             logger.debug('MIfile closed reading file handle')
             self.ReadFileHandle.close()
@@ -721,7 +782,7 @@ class MIfile():
         return self.ImgWidth
     def CountBytes(self):
         n_img = int(self.ImgNumber)
-        return np.uint64(int(self.hdrSize) + n_img * int(self.PxPerImg) * int(self.PixelDepth) + max(n_img - 1, 0) * int(self.gapBytes))
+        return int(self.hdrSize) + n_img * int(self.PxPerImg) * int(self.PixelDepth) + max(n_img - 1, 0) * int(self.gapBytes)
     def GetShape(self):
         return np.asarray(self.Shape.copy())
     def HeaderSize(self):
@@ -766,17 +827,23 @@ class MIfile():
             logger.warning('No MIfile section found in MIfile metadata (available sections: ' + str(self.MetaData.GetSections()) + ')')
         else:
             logger.debug('Now loading MIfile.MetaData from Config object. Available sections: ' + str(self.MetaData.GetSections()))
-        self.MaxBufferSize = self.MetaData.Get('settings', 'max_buffer_size', 100000000, np.uint64)
+        # Sizes are Python ints: offsets computed from them are exact whatever the size of the file,
+        # and they print as plain numbers. Empty values are replaced by the defaults
+        def _get_int(sect, key, default):
+            val = self.MetaData.Get(sect, key, default, int)
+            return default if val is None else val
+        # maximum number of elements cast and written at once by WriteData()
+        self.MaxBufferSize = int(_get_int('settings', 'max_buffer_size', 100000000))
         if (self.FileName is None):
             self.FileName = self.MetaData.Get('MIfile', 'filename', None)
             logger.info('MIfile.FileName updated to ' + str(self.FileName) + ' from metadata')
-        self.hdrSize = self.MetaData.Get('MIfile', 'hdr_len', 0, np.uint64)
-        self.gapBytes = self.MetaData.Get('MIfile', 'gap_bytes', 0, np.uint64)
-        self.Shape = self.MetaData.Get('MIfile', 'shape', [0,0,0], np.uint64)
+        self.hdrSize = int(_get_int('MIfile', 'hdr_len', 0))
+        self.gapBytes = int(_get_int('MIfile', 'gap_bytes', 0))
+        self.Shape = [int(v) for v in _get_int('MIfile', 'shape', [0,0,0])]
         self.ImgNumber = self.Shape[0]
         self.ImgHeight = self.Shape[1]
         self.ImgWidth = self.Shape[2]
-        self.PxPerImg = np.uint64(self.ImgHeight * self.ImgWidth)
+        self.PxPerImg = self.ImgHeight * self.ImgWidth
         self.PixelFormat = self.MetaData.Get('MIfile', 'px_format', 'B', str)
         # 'endian = ' (empty, written by Export() and CoarseGrain()) is read as None: system default
         self.Endianness = self.MetaData.Get('MIfile', 'endian', '', str)
@@ -809,6 +876,27 @@ class MIfile():
         img_idx = int(img_idx)
         return int(self.hdrSize) + (img_idx * int(self.PxPerImg) + int(row_idx) * int(self.ImgWidth) + int(col_idx)) * int(self.PixelDepth)\
                + img_idx * int(self.gapBytes)
+
+    def _check_image_indexes(self, first, last):
+        """Raises IOError if the images first to last (included) are not all in the file, i.e. in [0, ImageNumber())
+
+        Without this check, a read beyond the last image could silently return other data, e.g. the images of
+        the next MIfile in a merged file (see MIstack.LoadMergedFile())
+        """
+        first, last = int(first), int(last)
+        if first < 0 or last >= int(self.ImgNumber):
+            str_imgs = 'image ' + str(first) if first == last else 'images ' + str(first) + ' to ' + str(last)
+            raise IOError('MI file read error: {0} out of range [0, {1}) in file {2}'.format(str_imgs, int(self.ImgNumber), self.FileName))
+
+    def _image_range(self, zRange):
+        """range of the indexes of the images selected by a validated zRange [start, stop, step]
+
+        Raises IOError if some of them are not in the file (see _check_image_indexes). An empty range is valid
+        """
+        z_list = range(int(zRange[0]), int(zRange[1]), int(zRange[2]))
+        if len(z_list) > 0:
+            self._check_image_indexes(min(z_list[0], z_list[-1]), max(z_list[0], z_list[-1]))
+        return z_list
 
     def _pixel_index(self, rows, cols):
         """Index of pixels (row, col) in a flattened image (row * ImageWidth() + col), as an int64 array
@@ -844,10 +932,15 @@ class MIfile():
         img_stride = px_per_img * depth + gap
         needed = hdr + max(n_img * img_stride - gap, 0)
         fname = self.ReadingFileName if (self.IsOpenReading() and hasattr(self, 'ReadingFileName')) else self.FileName
+        # the size is checked before mapping the file, and no reference to a mapping is left in this function
+        # when raising: on Windows, a mapped file cannot be deleted or overwritten, and the traceback of
+        # the error (e.g. kept by Jupyter) would keep it mapped
+        file_size = os.path.getsize(fname) if file_map is None else int(file_map.size)
+        if file_size < needed:
+            file_map = None
+            raise IOError('MI file read error: file {0} has {1} bytes, {2} expected'.format(fname, file_size, needed))
         if file_map is None:
             file_map = _map_file(fname)
-        if file_map.size < needed:
-            raise IOError('MI file read error: file {0} has {1} bytes, {2} expected'.format(fname, file_map.size, needed))
         return np.ndarray(shape=(n_img, px_per_img), dtype=_native_dtype(self.PixelFormat, self.Endianness),
                           buffer=file_map, offset=hdr, strides=(img_stride, depth))
 
@@ -941,6 +1034,7 @@ class MIfile():
                  [min, max]. If None, all images are used.
         cropROI : [topleftx, toplefty, width, height], restrict to a region of the image
         px_format : pixel format of the output (default 'f': 32-bit float)
+                With integer formats, averages are rounded to the nearest integer
         max_ram_gb : raise MemoryError if the coarse-grained array is larger than this
         n_threads : number of threads. If None (default), os.cpu_count(). If 1, no threads are used
         log_every_nbins : log a debug message every log_every_nbins time bins completed.
@@ -964,8 +1058,11 @@ class MIfile():
  
         # ---- time axis ---------------------------------------------------------
         z0, z1, zs = [int(v) for v in self.Validate_zRange(zRange)]
-        z_list = list(range(z0, z1, zs))
+        # IOError if some images are out of the file (frames are then read without further checks)
+        z_list = list(self._image_range([z0, z1, zs]))
         n_times = len(z_list)
+        if n_times == 0:
+            raise ValueError('MIfile.CoarseGrain: no image in zRange ' + str([z0, z1, zs]))
         if bin_t > n_times:
             logger.warning('MIfile.CoarseGrain: selected range ({0} images) is shorter than bin_t={1}. '
                             'bin_t set to {0}'.format(n_times, bin_t))
@@ -1033,19 +1130,39 @@ class MIfile():
                                 logger.debug('MIfile.CoarseGrain: time bin {0}/{1} done'.format(counter['done'], n_T))
             return bins[0], res
  
-        cg = np.full((n_T, ny, nx), np.nan, dtype=out_dtype)
+        int_output = np.dtype(out_dtype).kind in 'iu'
+        # NaN only for float outputs (no integer representation: NumPy warns when casting it)
+        cg = np.zeros((n_T, ny, nx), dtype=out_dtype) if int_output else np.full((n_T, ny, nx), np.nan, dtype=out_dtype)
+        overflow_reported = [False]
+
+        def _store(b0, res):
+            if int_output:
+                # averages are rounded to the nearest integer (casting would truncate them). Values out of
+                # the range of the output type are reported once (IntegerOverflowWarning), not by NumPy
+                res = np.rint(res)
+                if not overflow_reported[0]:
+                    overflow_reported[0] = sf.CheckCastOverflow(res, out_dtype, stacklevel=5,
+                                context='MIfile.CoarseGrain({0}, px_format={1})'.format(os.path.basename(str(out_path)), px_format))
+                with np.errstate(over='ignore', invalid='ignore'):
+                    cg[b0:b0 + len(res)] = res
+            else:
+                cg[b0:b0 + len(res)] = res
+
         if n_threads == 1:
             results = [_process_chunk(c) for c in chunks]
             for b0, res in results:
-                cg[b0:b0 + len(res)] = res
+                _store(b0, res)
         else:
             with ThreadPoolExecutor(max_workers=n_threads) as ex:
                 for b0, res in ex.map(_process_chunk, chunks):
-                    cg[b0:b0 + len(res)] = res   # combine chunks
- 
+                    _store(b0, res)   # combine chunks
+
         # ---- metadata (all within Config) and export --------------------------------
         out_config = cf.Config()
         out_config.Update(self.MetaData, section='MIfile')
+        # keys that only describe this file (e.g. of an MIfile opened directly on a merged file) are not exported
+        for key in ['filename', 'stack_shape', 'idx_list']:
+            out_config.RemoveOption('MIfile', key)
         out_config.Update({'hdr_len': 0, 'gap_bytes': 0, 'endian': '',
                            'shape': [n_T, ny, nx],
                            'px_format': px_format,

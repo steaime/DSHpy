@@ -1,10 +1,7 @@
 import os
-import bisect
-import math
 import numpy as np
 import logging
 
-import DSH
 from DSH import Config as cf
 from DSH import MIfile as MI
 from DSH import ROIproc as RP
@@ -65,6 +62,10 @@ def ValidatePolarSlices(ROI_specs, imgShape=None, rMax=None):
         aSlices = [-3.15, 3.15]
     return rSlices, aSlices
 
+def IsRawMask(ROI_specs, imgShape):
+    """True if ROI_specs is a raw mask (integer label of the ROI of every pixel) for images of shape imgShape"""
+    return isinstance(ROI_specs, np.ndarray) and ROI_specs.ndim == 2 and tuple(ROI_specs.shape) == tuple(imgShape)
+
 def GenerateROIs(ROI_specs, imgShape, centerPos, maskRaw=None):
     """ Generate ROI specs for SALS analysis
 
@@ -87,7 +88,7 @@ def GenerateROIs(ROI_specs, imgShape, centerPos, maskRaw=None):
         ROI_specs = [None, None]
     if not sf.IsIterable(ROI_specs):
         ROI_specs = [ROI_specs, None]
-    if (isinstance(ROI_specs, np.ndarray) and ROI_specs.ndim == 2 and tuple(ROI_specs.shape) == tuple(imgShape)):
+    if IsRawMask(ROI_specs, imgShape):
         # Raw mask: the ROIs are its labels (0-based, -1 outside every ROI). The coordinates [r, a, dr, da]
         # of every ROI (as given by MaskCoordsFromBoundaries) span the radii and angles of its pixels
         labels = np.asarray(ROI_specs)
@@ -100,9 +101,16 @@ def GenerateROIs(ROI_specs, imgShape, centerPos, maskRaw=None):
         r_map, a_map = sf.PixelCoordGrid(labels.shape, center=centerPos, coords='polar')
         r_min, r_max = RP.ROIEval(r_map, labels, [np.min, np.max])
         a_min, a_max = RP.ROIEval(a_map, labels, [np.min, np.max])
-        ROIcoords = np.asarray([[0.5*(r_min[i]+r_max[i]), 0.5*(a_min[i]+a_max[i]), r_max[i]-r_min[i], a_max[i]-a_min[i]]
-                                for i in range(num_rois)])
-        return ROIs, ROIcoords
+        # angles in [0, 2pi): smaller span for sectors across the negative x axis (angles close to +pi and -pi)
+        a2_min, a2_max = RP.ROIEval(np.mod(a_map, 2*np.pi), labels, [np.min, np.max])
+        ROIcoords = []
+        for i in range(num_rois):
+            if (a2_max[i] - a2_min[i]) < (a_max[i] - a_min[i]):
+                a_ctr, a_width = np.mod(0.5*(a2_min[i]+a2_max[i]) + np.pi, 2*np.pi) - np.pi, a2_max[i]-a2_min[i]
+            else:
+                a_ctr, a_width = 0.5*(a_min[i]+a_max[i]), a_max[i]-a_min[i]
+            ROIcoords.append([0.5*(r_min[i]+r_max[i]), a_ctr, r_max[i]-r_min[i], a_width])
+        return ROIs, np.asarray(ROIcoords)
     else:
         pxCoords = sf.PixelCoordGrid(shape=imgShape, center=centerPos, coords='polar')
         rSlices, aSlices = ValidatePolarSlices(ROI_specs, rMax=np.max(pxCoords[0]))
@@ -151,19 +159,31 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc', deb
     """
     config = cf.LoadConfig(ConfigParams)
     folder_root = config.Get('General', 'folder', None, str)
+    if folder_root is None and isinstance(ConfigParams, str):
+        # as in ROIproc.LoadFromConfig: relative paths start from the folder of the configuration file
+        folder_root = sf.GetFolderFromCompletePath(ConfigParams)
 
-    ROI_proc = RP.LoadFromConfig(config, runAnalysis=False)
+    ROI_proc = RP.LoadFromConfig(ConfigParams, runAnalysis=False)
     if config.HasSection('SALS'):
         exp_config = {'SALS':config.ToDict(section='SALS')}
-        ctr_pos = config.Get('SALS', 'ctrpos', [0,0], int)
+        ctr_pos = config.Get('SALS', 'ctrpos', [0,0], float)
         r_slices = config.Get('SALS', 'rslices', None, float)
         a_slices = config.Get('SALS', 'aslices', None, float)
+        if r_slices is None and a_slices is None and config.HasSection('ROIs'):
+            # ROIs given as a raw mask (exported without slices): integer mask of the ROIs
+            roi_specs = ROI_proc.ROIs
+        else:
+            roi_specs = [r_slices, a_slices]
         roi_maskfile = config.Get('SALS', 'raw_mask', None, str)
         if roi_maskfile is None:
             mask_raw = None
         else:
             mask_raw = MI.ReadBinary(sf.GetAbsolutePath(roi_maskfile, root_path=folder_root), ROI_proc.MIinput.ImageShape(), 'B')
-        SALSres = SALS(ROI_proc.MIinput, ctr_pos, [r_slices, a_slices], mask_raw, ROI_proc.imgTimes, ROI_proc.expTimes, BkgCorr=None)
+        q_params = {}
+        for key, key_type in [('feff', float), ('wavelength', float), ('px_size', float), ('n', float), ('aberr', float), ('q_units', str)]:
+            if config.HasOption('SALS', key):
+                q_params[key] = config.Get('SALS', key, None, key_type)
+        SALSres = SALS(ROI_proc.MIinput, ctr_pos, roi_specs, mask_raw, ROI_proc.imgTimes, ROI_proc.expTimes, BkgCorr=None, qCalcParams=q_params)
     else:
         logger.warning('SALS.LoadFromConfig ERROR: no SALS section in configuration parameters. ROIproc object returned')
         exp_config = None
@@ -173,7 +193,8 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc', deb
         SALSres.DebugMode = debugMode
         
     if runAnalysis:
-        SALSres.RunFromConfig(config, AnalysisSection='Analysis', OutputSubfolder=outputSubfolder, export_configparams=exp_config)
+        SALSres.RunFromConfig(config, AnalysisSection='Analysis', OutputSubfolder=outputSubfolder, export_configparams=exp_config,
+                              folder_root=folder_root)
     return SALSres
 
 
@@ -191,7 +212,8 @@ class SALS(RP.ROIproc):
         centerPos : [float, float]. Position of transmitted beam [posX, posY], in pixels.
                     The center of top left pixel is [0,0], 
                     posX increases leftwards, posY increases downwards
-        ROIslices : None, or int, or couple [rSlices, aSlices]. See ValidatePolarSlices for details
+        ROIslices : None, or int, or couple [rSlices, aSlices] (see ValidatePolarSlices for details),
+                    or raw mask: integer mask with the ROI index of every pixel (-1: no ROI), see GenerateROIs
         maskRaw :   2D binary array with same shape as MIin.ImageShape()
                     True values (nonzero) denote pixels that will be included in the analysis,
                     False values (zeroes) will be excluded
@@ -217,18 +239,15 @@ class SALS(RP.ROIproc):
         RP.ROIproc.__init__(self, MIin, None, imgTimes=imgTimes, expTimes=expTimes, PDdata=PDdata, BkgCorr=BkgCorr)
 
         # Set ROIs
-        self.ROIslices = ValidatePolarSlices(ROIslices, MIin.ImageShape())
         self.centerPos = centerPos
-        self.px_mask = maskRaw
-        ROImasks, ROIcoords = GenerateROIs(self.ROIslices, imgShape=MIin.ImageShape(), centerPos=self.centerPos, maskRaw=self.px_mask)
-        self.SetROIs(ROImasks, ROIcoords)
+        self.GenerateROIs(ROIslices, maskRaw=maskRaw)
         self.Set_qCalcParams(**sf.filter_kwdict_funcparams(qCalcParams, self.Set_qCalcParams))
         
     def __repr__(self):
         if (self.MIinput.IsStack()):
-            return '<SALS object: MIstack >> ' + str(self.outFolder) + '>'
+            return '<SALS object: MIstack (' + str(self.MIinput.Count()) + ' MIfiles) + ' + str(self.CountROIs()) + ' ROIs>'
         else:
-            return '<SALS object: MIfile (' + str(self.MIinput.FileName) + ') >> ' + str(self.outFolder) + '>'
+            return '<SALS object: MIfile (' + str(self.MIinput.FileName) + ') + ' + str(self.CountROIs()) + ' ROIs>'
 
     def __str__(self):
         str_res  = '\n|-----------------|'
@@ -236,7 +255,7 @@ class SALS(RP.ROIproc):
         str_res += '\n|-----------------+---------------'
         str_res += '\n| Input           : '
         if (self.MIinput.IsStack()):
-            str_res += 'MIstack (' + self.MIinput.Count() + ' MIfiles)'
+            str_res += 'MIstack (' + str(self.MIinput.Count()) + ' MIfiles)'
         else:
             str_res += 'MIfile (' + self.MIinput.FileName + ')'
         str_res += ', ' + str(self.MIinput.ImageNumber()) + ' images'
@@ -291,12 +310,29 @@ class SALS(RP.ROIproc):
             return r_to_q(r, feff=feff, **sf.filter_kwdict_keylist(self.qCalcParams, ['wavelength', 'px_size', 'n', 'aberr']))
     
     def GenerateROIs(self, ROI_specs, maskRaw=None):
+        """ Sets the ROIs
+
+        Parameters
+        ----------
+        ROI_specs : as ROIslices in SALS.__init__: polar slices, or raw mask (then self.ROIslices is None)
+        maskRaw :   None or 2D binary array, pixels to be included in the analysis
+        """
+        if IsRawMask(ROI_specs, self.MIinput.ImageShape()):
+            self.ROIslices = None
+        else:
+            self.ROIslices = ValidatePolarSlices(ROI_specs, self.MIinput.ImageShape())
         self.px_mask = maskRaw
-        ROImasks, ROIcoords = GenerateROIs(ROI_specs, imgShape=self.MIinput.ImageShape(), centerPos=self.centerPos, maskRaw=maskRaw)
+        ROImasks, ROIcoords = GenerateROIs(ROI_specs if self.ROIslices is None else self.ROIslices, imgShape=self.MIinput.ImageShape(),
+                                           centerPos=self.centerPos, maskRaw=maskRaw)
         return self.SetROIs(ROImasks, ROIcoords=ROIcoords)
     
     def GetSALSparams(self):
-        res = {'ctrPos' : list(self.centerPos), 'rSlices' : list(self.ROIslices[0]), 'aSlices' : list(self.ROIslices[1]), **self.qCalcParams}
+        res = {'ctrPos' : list(self.centerPos)}
+        # ROIs given as a raw mask have no slices: they are exported as ROI mask (ROIproc.ExportROIs)
+        if self.ROIslices is not None:
+            res['rSlices'] = list(self.ROIslices[0])
+            res['aSlices'] = list(self.ROIslices[1])
+        res.update(self.qCalcParams)
         return res
     
     def doDLS(self, saveFolder, lagtimes, export_configparams=None, **kwargs):
@@ -306,7 +342,7 @@ class SALS(RP.ROIproc):
                              'General' : {'generated_by': 'SALS.doDLS'}}
         if self.px_mask is not None:
             raw_mask_filename = os.path.join(saveFolder, 'px_mask.raw')
-            MI.WriteBinary(raw_mask_filename, self.px_mask, 'b')
+            MI.WriteBinary(raw_mask_filename, self.px_mask, 'B')
             additional_params['SALS']['raw_mask'] = os.path.abspath(raw_mask_filename)
 
         
@@ -320,7 +356,7 @@ class SALS(RP.ROIproc):
                              'General' : {'generated_by': 'SALS.doSLS'}}
         if self.px_mask is not None:
             raw_mask_filename = os.path.join(saveFolder, 'px_mask.raw')
-            MI.WriteBinary(raw_mask_filename, self.px_mask, 'b')
+            MI.WriteBinary(raw_mask_filename, self.px_mask, 'B')
             additional_params['SALS']['raw_mask'] = os.path.abspath(raw_mask_filename)
 
         if export_configparams is not None:

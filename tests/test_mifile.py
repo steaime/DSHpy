@@ -1,5 +1,6 @@
 """Tests for DSH.MIfile: binary multi-image file I/O and coarse-graining."""
 import os
+import struct
 
 import numpy as np
 import pytest
@@ -158,6 +159,10 @@ def test_no_warning_on_opening_float_mifile(write_mifile, tmp_path, recwarn):
     (np.array([[[70000, 2]]]), 'H'),         # too large for uint16
     (np.array([[[np.nan, 2.]]]), 'B'),       # NaN has no integer representation
     (np.array([[[1e300, 2.]]]), 'f'),        # exceeds float32 max
+    # regression: with NumPy 2, float32 extrema were compared with the limits of the integer type
+    # converted to float32 (2**31 - 1 -> 2**31): these values were stored as -2**31 and 0 without warning
+    (np.array([[[2.**31, 2.]]], dtype=np.float32), 'i'),
+    (np.array([[[2.**32, 2.]]], dtype=np.float32), 'I'),
 ])
 def test_write_warns_on_overflow(tmp_path, data, px_format):
     mi = MI.MIfile(str(tmp_path / 'o.dat'), {'shape': list(data.shape), 'px_format': px_format})
@@ -247,9 +252,14 @@ def test_mifile_coarse_grain_matches_numpy(write_mifile, tmp_path, rng):
 # ---------------------------------------------------------------- validators
 
 def test_validate_roi_and_zrange():
+    """The ROI and the range given are not modified (regression: sizes -1 and missing steps were replaced in place)"""
     assert MI.ValidateROI(None, (10, 20), replaceNone=True) == [0, 0, 20, 10]
+    roi = [2, 3, -1, -1]
+    assert MI.ValidateROI(roi, (10, 20)) == [2, 3, 18, 7] and roi == [2, 3, -1, -1]
+    assert MI.ValidateROI((2, 3, 4, -1), (10, 20)) == [2, 3, 4, 7]
     assert list(MI.Validate_zRange(None, 7)) == [0, 7, 1]
-    assert list(MI.Validate_zRange([2, -1], 7)) == [2, 7, 1]
+    z_range = [2, -1]
+    assert list(MI.Validate_zRange(z_range, 7)) == [2, 7, 1] and z_range == [2, -1]
 
 
 # ---------------------------------------------------------------- reads: crops, steps, timetraces
@@ -385,3 +395,140 @@ def test_merge_mifiles(write_mifile, tmp_path, rng):
     merged = MI.MIfile(merged_fname, merged_meta)
     np.testing.assert_array_equal(merged.Read(), np.concatenate([a, b]))
     merged.Close()
+
+
+# ---------------------------------------------------------------- regressions: export, image ranges, errors
+
+@pytest.mark.filterwarnings('ignore::DSH.SharedFunctions.IntegerOverflowWarning')
+def test_export_non_native_byte_order(tmp_path):
+    """Regression: Export() kept the endianness of the source in the exported metadata, but wrote the data with the
+    byte order of this computer (big-endian files were exported byte-swapped), and exported the keys that only
+    describe the source file (filename, stack_shape and idx_list of a merged file)"""
+    data = (np.arange(2 * 3 * 4).reshape(2, 3, 4) * 300).astype('>u2')
+    fname = str(tmp_path / 'be.dat')
+    _write_raw(fname, data)
+    mi = MI.MIfile(fname, {'shape': [2, 3, 4], 'px_format': 'H', 'endian': '>', 'filename': fname,
+                           'stack_shape': [1, 2, 3, 4], 'idx_list': [5]})
+    out_dat, out_ini = str(tmp_path / 'exp.dat'), str(tmp_path / 'exp.ini')
+    for zr, roi, expected in [(None, None, data), ([1, 2], [1, 1, 2, 2], data[1:2, 1:3, 1:3])]:
+        mi.Export(out_dat, out_ini, zRange=zr, cropROI=roi)
+        exp = MI.MIfile(out_dat, out_ini)
+        np.testing.assert_array_equal(exp.Read(closeAfter=True), expected)
+        assert exp.Endianness == ''
+        assert not [k for k in ['filename', 'stack_shape', 'idx_list'] if k in exp.GetMetadata()]
+    MI.MIcopy(fname, mi.GetMetadata(), out_dat, out_ini, crop_zRange=[1, 2])
+    np.testing.assert_array_equal(MI.MIfile(out_dat, out_ini).Read(closeAfter=True), data[1:2])
+    mi.Close()
+
+
+def test_export_validates_before_writing_and_logs_written_file(write_mifile, tmp_path, caplog):
+    """Regression: Export() opened (and emptied) the output file before reading the source, so that an invalid zRange
+    or cropROI left an empty file and an open file handle; Export() and WriteData() logged the name of the source
+    file ('MIfile <source> was already open', 'written to MIfile <source>') while writing another file"""
+    data = np.arange(3 * 4 * 5, dtype=np.float32).reshape(3, 4, 5)
+    mi = write_mifile(data, name='src')
+    out_dat, out_ini = tmp_path / 'out.dat', tmp_path / 'out.ini'
+    out_dat.write_bytes(b'previous content')
+    with pytest.raises(IOError):
+        mi.Export(str(out_dat), str(out_ini), zRange=[0, 4])
+    with pytest.raises(AssertionError):
+        mi.Export(str(out_dat), str(out_ini), cropROI=[0, 0, 6, 2])
+    assert out_dat.read_bytes() == b'previous content' and not out_ini.exists()
+    assert mi.WriteFileHandle is None
+    with caplog.at_level('DEBUG', logger='DSH.MIfile'):
+        mi.Export(str(out_dat), str(out_ini), zRange=[1, 3])
+        assert 'written to MIfile ' + str(out_dat) in caplog.text and 'was already open' not in caplog.text
+        np.testing.assert_array_equal(MI.MIfile(str(out_dat), str(out_ini)).Read(closeAfter=True), data[1:3])
+        other = MI.MIfile(str(tmp_path / 'named.dat'), {'shape': [1, 4, 5], 'px_format': 'f'})
+        other.OpenForWriting(str(tmp_path / 'written.dat'))
+        caplog.clear()
+        other.WriteData(data[:1])
+        assert 'written to MIfile ' + str(tmp_path / 'written.dat') in caplog.text and 'named.dat' not in caplog.text
+    mi.Close()
+
+
+def test_image_indexes_out_of_range_raise(tmp_path):
+    """Regression: image indexes out of the file were not checked. With more data in the file than its metadata
+    say (e.g. one MIfile of a stack saved in a merged file), reads silently returned the data that follow"""
+    data = np.arange(6 * 3 * 4, dtype=np.float32).reshape(6, 3, 4)
+    fname = str(tmp_path / 'long.dat')
+    _write_raw(fname, data)
+    # the metadata only describe the first 4 images
+    mi = MI.MIfile(fname, {'shape': [4, 3, 4], 'px_format': 'f'})
+    mi.OpenForReading()
+    for read in [lambda: mi.GetImage(4), lambda: mi.GetImage(-5), lambda: mi.GetImage(4, cropROI=[1, 1, 2, 2]),
+                 lambda: mi.Read(zRange=[0, 5]), lambda: mi.Read(zRange=[2, 6, 2]), lambda: mi.Read(zRange=[3, 5], cropROI=[0, 0, 2, 2]),
+                 lambda: mi.GetStack(3, 2), lambda: mi.GetStack(-1, 1), lambda: mi.GetTimetraces([1, 1], zRange=[0, 5]),
+                 lambda: mi.zAverage(zRange=[0, 5], memSave=True),
+                 lambda: mi.CoarseGrain(zRange=[0, 5], out_path=str(tmp_path / 'cg.dat'))]:
+        with pytest.raises(IOError, match='out of range'):
+            read()
+    assert not os.path.exists(str(tmp_path / 'cg.dat'))
+    np.testing.assert_array_equal(mi.GetImage(-4), data[0])
+    np.testing.assert_array_equal(mi.GetStack(2), data[2:4])
+    np.testing.assert_array_equal(mi.Read(zRange=[1, -1]), data[1:4])
+    # empty ranges (as range(5, 3)): no image. Read(zRange=[5, 3]) used to read from image 5 to the end of the file
+    for zr in [[5, 3], [3, 1, 1], [5, 3, 2]]:
+        assert mi.Read(zRange=zr).shape == (0, 3, 4)
+    assert mi.GetStack(5).shape == (0, 3, 4)
+    assert mi.GetTimetraces([1, 1], zRange=[3, 1]).shape == (0,)
+    with pytest.raises(ValueError, match='no image'):
+        mi.CoarseGrain(zRange=[3, 1], out_path=str(tmp_path / 'cg.dat'))
+    mi.Close()
+
+
+def test_failed_reads_release_the_file(tmp_path):
+    """Regression (Windows): GetTimetraces() with images out of range (IndexError) or on a file shorter than its
+    metadata say (IOError) left the file mapped in memory as long as the traceback of the error was alive
+    (e.g. in Jupyter): the file could not be deleted or overwritten"""
+    data = np.arange(4 * 3 * 5, dtype=np.float32).reshape(4, 3, 5)
+    fname = str(tmp_path / 'm.dat')
+    MI.MIfile(fname, {'shape': [4, 3, 5], 'px_format': 'f'}).WriteData(data)
+    with pytest.raises(IOError, match='out of range') as err_range:
+        MI.MIfile(fname, {'shape': [4, 3, 5], 'px_format': 'f'}).GetTimetraces([1, 2], zRange=[0, 10])
+    with pytest.raises(IOError, match='bytes') as err_short:
+        MI.MIfile(fname, {'shape': [6, 3, 5], 'px_format': 'f'}).GetTimetraces([1, 2])
+    # the tracebacks of the errors are alive: the file can be overwritten and deleted
+    with open(fname, 'wb') as f:
+        f.write(b'\x00')
+    os.remove(fname)
+    assert err_range.value is not None and err_short.value is not None
+
+
+def test_sizes_are_python_ints(write_mifile, rng):
+    """Sizes of MIfiles are Python ints. They were np.uint64: str(MIfile) showed 'np.uint64(2)' with NumPy 2,
+    and np.uint64(3) - 20 wraps around"""
+    mi = write_mifile(rng.random((2, 3, 4)).astype(np.float32))
+    for val in [mi.ImgNumber, mi.ImgHeight, mi.ImgWidth, mi.PxPerImg, mi.hdrSize, mi.gapBytes, mi.MaxBufferSize,
+                mi.ImageNumber(), mi.ImageHeight(), mi.ImageWidth(), mi.HeaderSize(), mi.CountBytes()] + mi.Shape + mi.ImageShape():
+        assert type(val) is int
+    assert '| Shape         : [2, 3, 4] px' in str(mi)
+    assert mi.ImageHeight() - 20 == -17
+    assert mi.CountBytes() == 2 * 3 * 4 * 4
+
+
+def test_coarse_grain_integer_format_rounds(write_mifile, tmp_path, recwarn):
+    """Regression: with an integer px_format, MIfile.CoarseGrain() truncated the averages, and NumPy warned
+    (RuntimeWarning: invalid value encountered in cast) when the output array was filled with NaN"""
+    data = np.array([[[1, 2, 3, 3], [2, 2, 4, 5]],
+                     [[10, 10, 0, 0], [10, 11, 0, 1]]], dtype=np.uint8)
+    mi = write_mifile(data, px_format='B')
+    out = str(tmp_path / 'cg.dat')
+    mi.CoarseGrain(bin_x=2, out_path=out, px_format='B', metadata_filename=str(tmp_path / 'cg.ini'))
+    res = MI.MIfile(out, str(tmp_path / 'cg.ini')).Read(closeAfter=True)
+    # averages 1.75, 3.75, 10.25, 0.25: rounded to 2, 4, 10, 0 (they were truncated to 1, 3, 10, 0)
+    expected = np.rint(data.reshape(2, 1, 2, 2, 2).mean(axis=(2, 4)))
+    assert res.dtype == np.uint8
+    np.testing.assert_array_equal(res, expected)
+    assert not [w for w in recwarn if w.category is RuntimeWarning]
+
+
+def test_write_binary_with_header(tmp_path):
+    """Regression: WriteBinary() with hdr_list called struct.pack() with the format only, and failed for any header"""
+    data = np.arange(6, dtype=np.uint8).reshape(2, 3)
+    fname = str(tmp_path / 'hdr.raw')
+    MI.WriteBinary(fname, data, 'B', hdr_list=[{'format': 'i', 'value': 7}, ('2h', (1, -2)), '2x', b'AB'])
+    hdr = struct.pack('i', 7) + struct.pack('2h', 1, -2) + b'\x00\x00' + b'AB'
+    with open(fname, 'rb') as f:
+        assert f.read() == hdr + data.tobytes()
+    np.testing.assert_array_equal(MI.ReadBinary(fname, (2, 3), 'B', offset=len(hdr)), data)

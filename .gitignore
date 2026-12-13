@@ -139,3 +139,6 @@ tutorials/data/originals/
 Chiara_corrmaps.ipynb
 Emanuele_corrmaps.ipynb
 /Analysis_Masoodah
+
+# Spyder: code of the last cell run
+ipython_cell_input.py

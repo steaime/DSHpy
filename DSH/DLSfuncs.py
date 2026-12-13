@@ -20,6 +20,16 @@ def browse_folder(froot, fname_pre='', fname_ext='.ASC'):
     nrep = np.max([sf.LastIntInStr(f) for f in corr_fnames])
     return corr_fnames, unique_angleIDs, nrep
 
+def _read_numbers(line, delimiter='\t'):
+    """Numbers of a line of an ALV file (list of float), or None if the line is not a row of at least 2 numbers"""
+    str_split = line.strip().split(delimiter)
+    if len(str_split) < 2:
+        return None
+    try:
+        return [float(s.strip()) for s in str_split]
+    except ValueError:
+        return None
+
 def read_file(fpath, skiplines=15, corr_hdr='"Correlation"', count_hdr='"Count Rate"', key_split=':', max_count=1000):
     """Reads an ALV correlator file (.ASC): metadata, correlation functions and count rates
 
@@ -42,32 +52,25 @@ def read_file(fpath, skiplines=15, corr_hdr='"Correlation"', count_hdr='"Count R
             temp_str = f.readline().strip()
         res['theta'] = res['Angle [°]'] * np.pi/180.
         res['q'] = (4*np.pi*res['Refractive Index']/(1e-3*res['Wavelength [nm]']))*np.sin(res['theta']/2)
+        # correlation functions: rows of numbers until the header of the count rates
+        # (lines that are not rows of numbers, e.g. the blank line before the header, are skipped)
         corr_data = []
-        while (temp_str[:len(count_hdr)]!=count_hdr):
-            temp_str = f.readline().strip()
-            str_split = temp_str.split('\t')
-            if len(str_split)>1:
-                tmp_row = []
-                try:
-                    for s in str_split:
-                        tmp_row.append(float(s.strip()))
-                except:
-                    logger.debug('read_file: row not made of numbers, skipped: {0}'.format(str_split))
-                    tmp_row = None
+        temp_str = f.readline()
+        while (temp_str != '' and temp_str.strip()[:len(count_hdr)]!=count_hdr):
+            tmp_row = _read_numbers(temp_str)
             if tmp_row is not None:
                 corr_data.append(tmp_row)
+            elif temp_str.strip() != '':
+                logger.debug('read_file: row not made of numbers, skipped: {0}'.format(temp_str.strip()))
+            temp_str = f.readline()
         res['corr'] = np.asarray(corr_data)
+        # count rates: rows of numbers after their header, until the first other line
+        # (blank line, 'Monitor Diode'...) or the end of the file
         count_data = []
         while len(count_data)<max_count:
-            temp_str = f.readline().strip()
-            str_split = temp_str.split('\t')
-            if len(str_split)>1:
-                tmp_row = []
-                try:
-                    for s in str_split:
-                        tmp_row.append(float(s.strip()))
-                except:
-                    break
+            tmp_row = _read_numbers(f.readline())
+            if tmp_row is None:
+                break
             count_data.append(tmp_row)
         res['count'] = np.asarray(count_data)
     return res

@@ -11,7 +11,7 @@ from DSH import Config, CorrMaps, Kernel, MIfile, SALS
 from DSH import serial_SALSanalysis, serial_corrmap_calc
 
 # dsh-corrmaps flags that skip all the steps of the 'input_N' sections
-SKIP_INPUT_STEPS = ['-skip_cmap', '-skip_vmap', '-skip_displ', '-skip_grad']
+SKIP_INPUT_STEPS = ['-skip_cmap', '-skip_rmap', '-skip_displ', '-skip_grad']
 
 
 def test_cli_modules_expose_main():
@@ -146,6 +146,26 @@ def test_corrmaps_cli_computes_correlation_maps(tmp_path, monkeypatch, write_mif
     CorrMaps.CorrMaps(mi, str(tmp_path / 'direct'), [1, 2], ker).Compute()
     for fname in ['CorrMap_d0.dat', 'CorrMap_d0001.dat', 'CorrMap_d0002.dat']:
         assert (tmp_path / 'cli' / fname).read_bytes() == (tmp_path / 'direct' / fname).read_bytes()
+
+
+@pytest.mark.parametrize('flag', ['-skip_rmap', '-skip_vmap'])
+def test_corrmaps_cli_skip_rate_maps(tmp_path, monkeypatch, capsys, write_mifile, speckle_stack, flag):
+    """-skip_rmap skips the rate maps. -skip_vmap (named after the velocity maps of version 1.1) is its deprecated
+    alias: it still works, with a warning"""
+    meta = {'hdr_len': 0, 'shape': [3, 16, 18], 'px_format': 'f', 'fps': 1.0, 'px_size': 1.0}
+    write_mifile(speckle_stack(n_img=3, shape=(16, 18)).astype(np.float32), name='images')
+    Config.ExportDict(meta, str(tmp_path / 'images_metadata.ini'), section_name='MIfile')
+    cfg = tmp_path / 'cfg.ini'
+    cfg.write_text('[global]\nroot = ' + str(tmp_path) + '\n'
+                   "kernel_specs = {'type':'Gauss','sigma':1.0,'cutoff':2,'padding':1}\n"
+                   'lag_list = [1]\n\n'
+                   '[input_1]\nmi_file = images.dat\nmeta_file = images_metadata.ini\nout_folder = cli\n')
+    monkeypatch.setattr(sys, 'argv', ['dsh-corrmaps', str(cfg), '-skip_ratio', '-skip_displ', '-skip_grad', flag])
+    serial_corrmap_calc.main()
+    out = tmp_path / 'cli'
+    assert (out / 'CorrMap_d0001.dat').is_file()
+    assert not (out / '_rateMap.dat').exists() and not (out / 'RateMapsConfig.ini').exists()
+    assert ('-skip_vmap is deprecated' in capsys.readouterr().out) == (flag == '-skip_vmap')
 
 
 def test_corrmaps_cli_one_log_per_folder(tmp_path):

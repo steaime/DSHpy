@@ -2,7 +2,6 @@ import os
 import numpy as np
 import collections
 import logging
-import warnings
 import tempfile
 
 from DSH import Config as cf
@@ -45,6 +44,15 @@ def _GetValuesDtype(mi_list):
     if all(cur_mi.PixelFormat in ('f', 'b', 'B', 'h', 'H', '?') for cur_mi in mi_list if cur_mi is not None):
         return np.float32
     return np.float64
+
+
+def _OpenIfClosed(mifile):
+    """Opens an MIfile for reading if it is not open (e.g. stack loaded with OpenFiles=False).
+    Returns True if it was opened here: the caller closes it after reading"""
+    if mifile.IsOpenReading():
+        return False
+    mifile.OpenForReading()
+    return True
 
 
 def _SelectLagIndexes(stack, idx_list=None, excludeIdxs=[]):
@@ -147,6 +155,9 @@ def Export(mi_path, metadata_filename, stack=None, data=None, idx_list=None,
     out_config = cf.Config()
     if stack is not None:
         out_config.Update(stack.MetaData, section='MIfile')
+        # keys that only describe the source files are not exported (as in MIfile.Export())
+        for key in ['filename', 'stack_shape', 'idx_list']:
+            out_config.RemoveOption('MIfile', key)
         out_config.Update({'fps': float(stack.GetFPS()) / zs}, section='MIfile')
     else:
         out_config.Update({'px_format': 'f', 'fps': 1.0, 'px_size': 1.0}, section='MIfile')
@@ -194,12 +205,12 @@ def Export(mi_path, metadata_filename, stack=None, data=None, idx_list=None,
 class MIstack():
     """ Class containing a stack of MIfile sharing the same folder and configuration file """
     
-    def __init__(self, MIfiles=[], MetaData=None, MetaDataSection='MIfile', Load=False, OpenFiles=True, StackType='tau'):
+    def __init__(self, MIfiles=None, MetaData=None, MetaDataSection='MIfile', Load=False, OpenFiles=True, StackType='tau'):
         """Initialize MIstack
-        
+
         Parameters
         ----------
-        MIfiles         : list of MIfiles. Can be a list of filenames, a list of MIfile objects
+        MIfiles         : list of MIfiles (None: empty list). Can be a list of filenames, a list of MIfile objects
                           NOTE: MIfiles must have identical image shape (num_imgs, num_rows, num_cols)
                           It can also be one single MIfile (filename or MIfile object) holding
                           the whole stack, as written by Export() or CoarseGrain() with merge=True.
@@ -229,6 +240,9 @@ class MIstack():
                           but the distinction is made for the sake of clarity and for future implementations
         """
 
+        # a new list for every stack (LoadFiles() appends to it)
+        if MIfiles is None:
+            MIfiles = []
         # one single MIfile, which can hold the whole stack (merged file)
         single_mi = None
         if isinstance(MIfiles, (str, os.PathLike, MI.MIfile)):
@@ -592,6 +606,10 @@ class MIstack():
                           Values that are not available (lagFlip, with times smaller than the lag) are NaN.
                           dtype: float32 if all MIfiles have pixels exactly represented in float32 (px_format 'f', or
                           integers of 8 or 16 bits), float64 otherwise (e.g. 'd', 32-bit integers) and with masks (averages)
+
+        Raises IOError if some of the images to be read are not in their MIfile (with pixels and with masks).
+        MIfiles that are not open (OpenFiles=False) are only opened if needed (masks, consecutive pixels beyond
+        the end of an image), and closed afterwards
         """
 
         assert self._loaded, 'MIstack needs to be loaded first'
@@ -618,15 +636,22 @@ class MIstack():
         n_px, n_lag, n_t = len(pxLocs), len(idx_list), len(tList)
         mi_list = [self.MIfiles[self.IdxList.index(idx_list[lidx])] for lidx in range(n_lag)]
 
-        def _image_indexes(lidx):
-            """indexes of the images to read for the times of tList (and positions of these times in tList)"""
+        def _image_indexes(lidx, cur_mifile):
+            """indexes of the images of cur_mifile to read for the times of tList (and positions of these times in tList)
+
+            Raises IOError if some of them are not in cur_mifile"""
             t_arr = np.asarray(tList, dtype=np.int64).reshape(-1)
             if lagFlip[lidx]:
                 # tList is in units of MIfile frames, lags in image units (one frame every zStep images)
                 shift = int(idx_list[lidx]/zStep)
                 t_pos = np.flatnonzero(t_arr >= shift)
-                return t_arr[t_pos] - shift, t_pos
-            return t_arr, np.arange(n_t)
+                img_idxs = t_arr[t_pos] - shift
+            else:
+                img_idxs, t_pos = t_arr, np.arange(n_t)
+            if np.any(img_idxs < 0) or np.any(img_idxs >= int(cur_mifile.ImgNumber)):
+                raise IOError('MIstack.GetValues: image indexes out of range [0, {0}) for MIfile {1}'.format(
+                    int(cur_mifile.ImgNumber), cur_mifile.FileName))
+            return img_idxs, t_pos
 
         if use_mask:
             # averages on masks: float64
@@ -634,12 +659,17 @@ class MIstack():
             for lidx, cur_mifile in enumerate(mi_list):
                 if cur_mifile is None:
                     continue
-                img_idxs, t_pos = _image_indexes(lidx)
-                for img_idx, tidx in zip(img_idxs, t_pos):
-                    # each image is read once for all masks
-                    cur_img = cur_mifile.GetImage(img_idx=img_idx, cropROI=mask_cropROI)
-                    for pidx in range(n_px):
-                        res[pidx, lidx, tidx] = np.nanmean(np.multiply(cur_img, pxLocs[pidx], dtype=np.float64)) * 1.0/mask_avg[pidx]
+                img_idxs, t_pos = _image_indexes(lidx, cur_mifile)
+                close_after = _OpenIfClosed(cur_mifile)
+                try:
+                    for img_idx, tidx in zip(img_idxs, t_pos):
+                        # each image is read once for all masks
+                        cur_img = cur_mifile.GetImage(img_idx=img_idx, cropROI=mask_cropROI)
+                        for pidx in range(n_px):
+                            res[pidx, lidx, tidx] = np.nanmean(np.multiply(cur_img, pxLocs[pidx], dtype=np.float64)) * 1.0/mask_avg[pidx]
+                finally:
+                    if close_after:
+                        cur_mifile.Close(read=True, write=False)
             if readConsecutive>1:
                 # as many rows as pixels read (all equal for one mask)
                 res = np.repeat(res, readConsecutive, axis=0)
@@ -655,31 +685,36 @@ class MIstack():
                 for lidx, cur_mifile in enumerate(mi_list):
                     if cur_mifile is None:
                         continue
-                    img_idxs, t_pos = _image_indexes(lidx)
+                    img_idxs, t_pos = _image_indexes(lidx, cur_mifile)
                     if len(t_pos) == 0:
                         continue
                     width, px_per_img = int(cur_mifile.ImgWidth), int(cur_mifile.PxPerImg)
                     # [location, consecutive pixel] -> flattened: row of res
                     px_idx = ((rows * width + cols)[:, None] + np.arange(readConsecutive)[None, :]).reshape(-1)
-                    if np.any(img_idxs < 0) or np.any(img_idxs >= int(cur_mifile.ImgNumber)):
-                        raise IOError('MIstack.GetValues: image indexes out of range [0, {0}) for MIfile {1}'.format(
-                            int(cur_mifile.ImgNumber), cur_mifile.FileName))
                     if np.any(px_idx < 0) or np.any(px_idx >= px_per_img):
                         # pixels read beyond the end of the image (e.g. readConsecutive from the last pixels):
                         # contiguous pixels of the file are read, as they are stored
-                        for img_idx, tidx in zip(img_idxs, t_pos):
-                            for pidx in range(n_px):
-                                res[pidx*readConsecutive:(pidx+1)*readConsecutive, lidx, tidx] = cur_mifile._read_pixels(px_num=readConsecutive,
-                                    seek_pos=cur_mifile._get_offset(img_idx=img_idx, row_idx=rows[pidx], col_idx=cols[pidx]))
+                        close_after = _OpenIfClosed(cur_mifile)
+                        try:
+                            for img_idx, tidx in zip(img_idxs, t_pos):
+                                for pidx in range(n_px):
+                                    res[pidx*readConsecutive:(pidx+1)*readConsecutive, lidx, tidx] = cur_mifile._read_pixels(px_num=readConsecutive,
+                                        seek_pos=cur_mifile._get_offset(img_idx=img_idx, row_idx=rows[pidx], col_idx=cols[pidx]))
+                        finally:
+                            if close_after:
+                                cur_mifile.Close(read=True, write=False)
                         continue
                     fname = cur_mifile.FileName
                     if fname not in file_maps:
                         file_maps[fname] = MI._map_file(fname)
                     pixels = cur_mifile._map_pixels(file_maps[fname])
-                    res[:, lidx, t_pos] = pixels[img_idxs[:, None], px_idx[None, :]].T
-                    del pixels
+                    try:
+                        res[:, lidx, t_pos] = pixels[img_idxs[:, None], px_idx[None, :]].T
+                    finally:
+                        del pixels
             finally:
-                # release the files
+                # release the files (also after an error: on Windows, a mapped file cannot be deleted
+                # or overwritten, and the traceback of the error would keep it mapped)
                 file_maps.clear()
 
         if do_squeeze:
@@ -741,6 +776,8 @@ class MIstack():
         idx_list : list of lag indexes to coarse-grain. If None, all of self.IdxList
         excludeIdxs : lag indexes to be skipped
         px_format : pixel format of the output (default 'f': 32-bit float)
+                   With integer formats, averages are rounded to the nearest integer
+                   (with bin_tau > 1, the averages of each lagtime are rounded before the average on lagtimes)
         max_ram_gb : raise MemoryError if a coarse-grained MIfile (n_T x ny x nx)
                    is larger than this
         open_files : open the returned MIstack (or MIfile, if merge is True) for reading
@@ -795,6 +832,8 @@ class MIstack():
         # which is not the right size for a 'tau' stack: validate against one MIfile
         z0, z1, zs = [int(v) for v in MI.Validate_zRange(zRange, self.ImgsPerMIfile)]
         n_times = len(range(z0, z1, zs))
+        if n_times == 0:
+            raise ValueError('MIstack.CoarseGrain: no image in zRange ' + str([z0, z1, zs]))
         if bin_t > n_times:
             logger.warning('MIstack.CoarseGrain: selected range ({0} images) is shorter than bin_t={1}. '
                             'bin_t set to {0}'.format(n_times, bin_t))
@@ -865,6 +904,7 @@ class MIstack():
             else:
                 width_out = len(str(max(idx_out)))
                 out_fnames = []
+                int_output = np.dtype(MI._data_types[px_format]).kind in 'iu'
                 merged_mi = MI.MIfile(out_path, meta_fname) if merge else None
                 for g in range(n_lag):
                     acc_sum, acc_cnt = None, None
@@ -878,6 +918,9 @@ class MIstack():
                             acc_cnt += finite
                     with np.errstate(invalid='ignore', divide='ignore'):
                         avg = np.where(acc_cnt > 0, acc_sum / acc_cnt, np.nan)
+                    if int_output:
+                        # rounded, as by MIfile.CoarseGrain() (casting would truncate the averages)
+                        avg = np.rint(avg)
                     if merge:
                         merged_mi.WriteData(avg, closeAfter=False)
                     else:
