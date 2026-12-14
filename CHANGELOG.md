@@ -2,7 +2,7 @@
 
 Notable changes to DSHpy. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.2] - 2026-12-13
+## [1.2] - 2026-12-14
 
 The analysis of decay rates is restructured (`CorrModels`, `RateMaps`, `RatioMaps`), plotting moves to one module (`Plotter`), every analysis folder gets a log, and the core modules are faster. There is no backward compatibility with 1.1: scripts using `VelMaps`, `NonAffMaps`, `CorrDecay`, `z_profile` or `beta` must be updated (see Changed and Removed, and tutorial 3). 1.2 is also the first version with the changes of 1.1 marked with a pull request (#2 to #7), merged after the tag `v1.1`.
 
