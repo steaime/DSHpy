@@ -423,6 +423,15 @@ def strexp_mean_time(rate, beta, q=1.0):
 # Finite integrals of a rate
 # --------------------------------------------------------------------------
 
+def _validate_lags(lags):
+    """Time delays as a 1D integer array. Raises ValueError if they are not positive integers"""
+    lags = np.asarray(lags)
+    if lags.ndim != 1:
+        raise ValueError('Time delays must be a 1D list of positive integers (' + str(lags) + ' given)')
+    if (lags.size > 0 and not (np.all(lags > 0) and np.all(lags == np.round(lags)))):
+        raise ValueError('Time delays must be positive integers (' + str(lags) + ' given)')
+    return lags.astype(int)
+
 def compute_displ_multilag(v, lagtimes, dt=1.0):
     """Compute discrete displacements from a velocity array and a list of lagtimes
         (more generally: the integrals of a rate between t and t+tau)
@@ -430,22 +439,32 @@ def compute_displ_multilag(v, lagtimes, dt=1.0):
     Parameters
     ----------
     v: array of instantaneous velocities (n timepoints, spaced by dt)
-    lagtimes: (int) list of (positive) time delays, in units of dt (m delays)
+    lagtimes: (int) list of (positive) time delays, in units of dt (m delays). ValueError if a delay is not
+              a positive integer
     dt: time lag between points
 
     Returns
     -------
     dx: m x n matrix of finite displacements
     element [i,j] will be integral of v between j and j+lagtimes[i]:
-    dt * (v[j+1] + ... + v[j+lagtimes[i]]), i.e. v[k] is the average velocity between k-1 and k.
-    if j+lagtimes[i]>=len(v), it will be np.nan
+    dt * (v[j+1] + ... + v[j+lagtimes[i]]), i.e. v[k] is the average velocity between k-1 and k
+    (v[0] does not enter any integral).
+    if j+lagtimes[i]>=len(v), it will be np.nan. Non-finite velocities (e.g. NaN) only make NaN
+    the integrals that include them
     """
-    lagtimes = np.asarray(lagtimes)
+    v = np.asarray(v, dtype=float)
+    lagtimes = _validate_lags(lagtimes)
     res = np.full((len(lagtimes), len(v)), np.nan)
-    csums = np.cumsum(v)
-    assert lagtimes.ndim==1
-    for i in range(len(lagtimes)):
-        res[i,:-lagtimes[i]] = dt*np.subtract(csums[lagtimes[i]:], csums[:-lagtimes[i]])
+    # Cumulative sums of the finite velocities and number of non-finite ones: differences of the sums
+    # between j and j+lag only involve v[j+1], ..., v[j+lag]
+    finite = np.isfinite(v)
+    csums = np.cumsum(np.where(finite, v, 0.0))
+    nbad = np.cumsum(~finite)
+    for i, lag in enumerate(lagtimes):
+        if lag >= len(v):
+            continue
+        cur = dt*np.subtract(csums[lag:], csums[:-lag])
+        res[i,:-lag] = np.where(nbad[lag:] - nbad[:-lag] > 0, np.nan, cur)
     return res
 
 def integral_operator(n_times, lags, dt=1.0):
@@ -492,8 +511,9 @@ def corr_from_rate(rate, lags, dt=1.0, times=None, corr_model='parabolic', q=1.0
 
     Parameters
     ----------
-    rate : 1D array, rate at every time (NaNs propagate to the integrals that include them)
-    lags : time delays, in samples (positive integers)
+    rate : 1D array, rate at every time (NaNs only propagate to the integrals that include them;
+           rate[0] does not enter any integral)
+    lags : time delays, in samples (positive integers: ValueError otherwise)
     dt : time between samples (used if times is None)
     times : None, or 1D array with the time of every sample, for non-uniform sampling
     corr_model : CorrModel, or its name
@@ -574,7 +594,7 @@ def _all_equal(dt, rtol=1e-9):
         return True
     return np.max(dt) - np.min(dt) <= rtol * np.max(np.abs(dt))
 
-def _linear_fits(x, y, w, method, offset=0.0, axis=-1):
+def _linear_fits(x, y, w, method, offset=0.0, axis=-1, artificial=None):
     """Linear fits y = rate * x + offset of many curves at once (closed-form least squares along `axis`)
 
     Parameters
@@ -584,12 +604,15 @@ def _linear_fits(x, y, w, method, offset=0.0, axis=-1):
     method : see fit_rate_displ()
     offset : offset used by 'linfit' and 'lstsq_wint' for curves whose x are all equal (within a relative tolerance
              of 1e-9): float, or array broadcastable to the results
+    artificial : None, or boolean array (broadcastable): data that are fitted, but are not measurements (the
+             correlation at zero delay of rate_timetrace()). They are not counted in the degrees of freedom
+             of the error estimates
 
     Returns
     -------
     dict with arrays (shape of the inputs without axis): 'rate', 'offset', 'rate_err', 'offset_err', 'rss', 'n'
     (number of data fitted), 'fallback' (True for curves fitted with the given offset).
-    rate, offset, rss and errors are NaN for curves without data at x != 0
+    rate, offset, rss and errors are NaN for curves without data at x != 0 (also for empty curves)
     """
     x, y, w = np.broadcast_arrays(np.asarray(x, dtype=float), np.asarray(y, dtype=float), np.asarray(w, dtype=bool))
     w = w & np.isfinite(x) & np.isfinite(y)
@@ -598,6 +621,8 @@ def _linear_fits(x, y, w, method, offset=0.0, axis=-1):
     nz = w & (x0 != 0)
     n = np.count_nonzero(w, axis=axis)
     n_nz = np.count_nonzero(nz, axis=axis)
+    # Number of measurements, for the degrees of freedom of the errors
+    n_dof = n if artificial is None else n - np.count_nonzero(w & np.asarray(artificial, dtype=bool), axis=axis)
     nodata = (n_nz == 0)
     _e = lambda a: np.expand_dims(a, axis)
     with np.errstate(invalid='ignore', divide='ignore'):
@@ -609,7 +634,7 @@ def _linear_fits(x, y, w, method, offset=0.0, axis=-1):
             fit_off = np.zeros(n.shape)
             resid = np.where(w, y0 - _e(rate) * x0, 0.0)
             rss = np.sum(resid * resid, axis=axis)
-            rate_err = np.where(n > 1, np.sqrt(rss / ((n - 1) * sxx)), np.nan)
+            rate_err = np.where(n_dof > 1, np.sqrt(rss / ((n_dof - 1) * sxx)), np.nan)
         elif method == 'mean':
             slopes = np.where(nz, y0 / np.where(nz, x0, 1.0), 0.0)
             rate = np.sum(slopes, axis=axis) / n_nz
@@ -626,8 +651,9 @@ def _linear_fits(x, y, w, method, offset=0.0, axis=-1):
             sxx = np.sum(dx * dx, axis=axis)
             rate = np.sum(dx * np.where(w, y0 - _e(ym), 0.0), axis=axis) / sxx
             fit_off = ym - rate * xm
-            xmax = np.max(np.where(w, x0, -np.inf), axis=axis)
-            xmin = np.min(np.where(w, x0, np.inf), axis=axis)
+            # initial: no error for empty curves (they have no data at x != 0: their results are NaN)
+            xmax = np.max(np.where(w, x0, -np.inf), axis=axis, initial=-np.inf)
+            xmin = np.min(np.where(w, x0, np.inf), axis=axis, initial=np.inf)
             fallback = ((xmax - xmin) <= 1e-9 * np.maximum(np.abs(xmax), np.abs(xmin))) & ~nodata
             if np.any(fallback):
                 # The offset cannot be fitted: use the one given
@@ -636,7 +662,7 @@ def _linear_fits(x, y, w, method, offset=0.0, axis=-1):
                 fit_off = np.where(fallback, off_fb, fit_off)
             resid = np.where(w, y0 - _e(rate) * x0 - _e(fit_off), 0.0)
             rss = np.sum(resid * resid, axis=axis)
-            s2 = np.where((n > 2) & ~fallback, rss / (n - 2), np.nan)
+            s2 = np.where((n_dof > 2) & ~fallback, rss / (n_dof - 2), np.nan)
             rate_err = np.sqrt(s2 / sxx)
             offset_err = np.sqrt(s2 * (1.0 / n + xm * xm / sxx))
     res = {'rate': rate, 'offset': np.asarray(fit_off, dtype=float), 'rate_err': rate_err, 'offset_err': offset_err,
@@ -653,8 +679,8 @@ def fit_rate_displ(dt, dr, method='linfit', offset=0.0):
     dt : 1D array of time delays (signed, if displacements are signed)
     dr : 1D array of displacements (e.g. from CorrModel.Invert()), same length as dt. NaNs are ignored
     method : 'linfit'|'lstsq'|'lstsq_wint'|'mean'
-             'linfit', 'lstsq_wint' : least squares with intercept (the same fit: since version 1.2,
-                        the two methods only differ in rate_timetrace() with fit_corr=True)
+             'linfit', 'lstsq_wint' : least squares with intercept (since version 1.2, the two names
+                        give the same fit, also in rate_timetrace())
              'lstsq' : least squares with zero intercept
              'mean' : average of the point-wise slopes dr/dt (zero delays excluded)
     offset : intercept used by 'linfit' and 'lstsq_wint' when all delays are equal, within a relative tolerance
@@ -688,6 +714,9 @@ def fit_rate_displ(dt, dr, method='linfit', offset=0.0):
 
 # Data points per chunk of problems fitted at once by _lm_fit()
 _LM_CHUNK_POINTS = 2**21
+# Floor of the Marquardt damping, relative to the squared norm of the column of the Jacobian with a unit derivative
+# of the shape of the model (see _LMProblem.DampFloors())
+_LM_DAMP_FLOOR = 0.1
 
 def _diag_floor(A):
     """Diagonal of square matrices [..., k, k], floored to be positive (for the Marquardt damping)"""
@@ -696,12 +725,18 @@ def _diag_floor(A):
         d = np.maximum(d, 1e-12 * np.max(d, axis=-1, keepdims=True))
     return np.where(d > 0, d, 1.0)
 
-def _damp(A, lam):
-    """A + lam * diag(A) (Marquardt damping), lam [N] broadcast on the leading axes of the matrices A [N, ..., k, k]"""
+def _damp(A, lam, floor=None):
+    """A + lam * diag(A) (Marquardt damping), lam [N] broadcast on the leading axes of the matrices A [N, ..., k, k]
+
+    floor : None, or array [N, ..., k] (diagonal of A): lower limit of the diagonal multiplied by lam
+    """
     if A.shape[-1] == 0:
         return A
+    d = _diag_floor(A)
+    if floor is not None:
+        d = np.maximum(d, floor)
     lam = np.reshape(lam, lam.shape + (1,) * (A.ndim - 2 - lam.ndim))
-    return A + (lam[..., None] * _diag_floor(A))[..., None] * np.eye(A.shape[-1])
+    return A + (lam[..., None] * d)[..., None] * np.eye(A.shape[-1])
 
 def _solve(A, b):
     """np.linalg.solve for stacks of matrices A [..., k, k] and right-hand sides b [..., k, j], also with k=0 or j=0"""
@@ -733,7 +768,7 @@ def _eliminate_local(b, Ainv_B, Ainv_E):
     Sgg = b['G'] - np.einsum('ngmik,ngmil->nkl', b['E'], Ainv_E)
     return Spp, Spg, Sgg
 
-def _lm_step(r, Jl, Jp, Jg, lam):
+def _lm_step(r, Jl, Jp, Jg, lam, floors=None):
     """Levenberg-Marquardt step of N independent problems, each made of G groups of M curves of K points,
     with kl local parameters per curve, kp parameters per group and kg parameters per problem.
 
@@ -742,12 +777,15 @@ def _lm_step(r, Jl, Jp, Jg, lam):
 
     r : residuals [N, G, M, K]; Jl, Jp, Jg : Jacobians [N, G, M, K, k] of local, group and problem parameters;
     lam : damping [N]
+    floors : None, or lower limits of the damped diagonal of local [N, G, M, kl], group [N, G, kp] and problem [N, kg]
+             parameters (see _LMProblem.DampFloors())
     Returns the steps of local [N, G, M, kl], group [N, G, kp] and problem [N, kg] parameters
     """
+    floors = [None] * 3 if floors is None else floors
     b = _normal_blocks(r, Jl, Jp, Jg)
-    Ad = _damp(b['A'], lam)
-    b['C'] = _damp(b['C'], lam)
-    b['G'] = _damp(b['G'], lam)
+    Ad = _damp(b['A'], lam, floors[0])
+    b['C'] = _damp(b['C'], lam, floors[1])
+    b['G'] = _damp(b['G'], lam, floors[2])
     Xb = _solve(Ad, b['B'])
     Xe = _solve(Ad, b['E'])
     u = _solve(Ad, b['gl'][..., None])[..., 0]
@@ -788,10 +826,8 @@ class _LMProblem():
         self.fitted = self.local + self.group + self.glob
         self.names = ['rate', 'offset'] + list(model.params)
 
-    def Evaluate(self, idx, v, jac=False):
-        """Residuals [n, G, M, K] (0 for data not fitted) and, if jac, Jacobians of local, group and problem parameters,
-        for problems idx, with parameter values v (dict of arrays [n, G, M], [n, G] or [n])"""
-        y, w, x = self.y[idx], self.w[idx], self.x[idx]
+    def _Expand(self, v):
+        """Parameter values v (dict of arrays [n, G, M], [n, G] or [n]) broadcastable to the data [n, G, M, K]"""
         e = {}
         for name in self.names:
             val = v[name]
@@ -801,6 +837,36 @@ class _LMProblem():
                 e[name] = val[:, :, None, None]
             else:
                 e[name] = val[..., None]
+        return e
+
+    def DampFloors(self, idx, v):
+        """Lower limits of the Marquardt damping (see _lm_step()) of local [n, G, M, kl], group [n, G, kp] and problem [n, kg]
+        parameters, for problems idx with parameter values v: _LM_DAMP_FLOOR times the squared norms of the columns
+        of the Jacobian with a unit derivative of the shape g of the model, and g=0 (for d0 and baseline; 0 for beta).
+
+        Absolute floor, as the scaling of MINPACK: close to rate*x+offset=0, the models are flat and the Jacobian
+        of rate and offset almost vanishes. Damped with that Jacobian only, their steps would be huge and fail
+        (e.g. curves at rest), and joint fits of many curves, with one damping, could not converge.
+        Only used for joint fits (problems with group or problem parameters): the damping of single curves adapts
+        to each curve, and the floors would slow down their convergence to minima where the model is flat
+        """
+        w, x = self.w[idx], self.x[idx]
+        e = self._Expand(v)
+        amp2 = np.square((e['d0'] - e['baseline']) * self.q)
+        scale = {'rate': amp2 * np.square(x), 'offset': amp2, 'd0': 1.0, 'baseline': 1.0}
+        cols = [np.where(w, scale.get(name, 0.0), 0.0) for name in self.fitted]
+        if len(cols) == 0:
+            norms = np.zeros(w.shape[:3] + (0,))
+        else:
+            norms = _LM_DAMP_FLOOR * np.sum(np.stack(cols, axis=-1), axis=3)
+        kl, kp = len(self.local), len(self.group)
+        return norms[..., :kl], np.sum(norms[..., kl:kl+kp], axis=2), np.sum(norms[..., kl+kp:], axis=(1, 2))
+
+    def Evaluate(self, idx, v, jac=False):
+        """Residuals [n, G, M, K] (0 for data not fitted) and, if jac, Jacobians of local, group and problem parameters,
+        for problems idx, with parameter values v (dict of arrays [n, G, M], [n, G] or [n])"""
+        y, w, x = self.y[idx], self.w[idx], self.x[idx]
+        e = self._Expand(v)
         qD = self.q * (e['rate'] * x + e['offset'])
         beta = e['beta'] if 'beta' in e else 1.0
         amp = e['d0'] - e['baseline']
@@ -808,7 +874,8 @@ class _LMProblem():
             if np.count_nonzero(w) < 0.8 * w.size:
                 # Evaluate the model on the data to fit only (the shape of 'parabolic' is the most expensive part)
                 betaw = np.broadcast_to(beta, qD.shape)[w] if np.ndim(beta) > 0 else beta
-                shape = self.model.ShapeDerivatives(qD[w], betaw, beta_derivative=('beta' in self.fitted)) if jac                         else (self.model.Shape(qD[w], betaw),)
+                shape = self.model.ShapeDerivatives(qD[w], betaw, beta_derivative=('beta' in self.fitted)) if jac \
+                        else (self.model.Shape(qD[w], betaw),)
                 full = []
                 for cur in shape:
                     if cur is None:
@@ -842,8 +909,62 @@ class _LMProblem():
         kl, kp = len(self.local), len(self.group)
         return r, J[..., :kl], J[..., kl:kl+kp], J[..., kl+kp:]
 
+def _pinned_columns(pinned, J):
+    """pinned [n, G, M, k], [n, G, k] or [n, k] (parameters kept fixed) reshaped to broadcast to the Jacobian J [n, G, M, K, k]"""
+    return np.reshape(pinned, pinned.shape[:-1] + (1,) * (J.ndim - pinned.ndim) + pinned.shape[-1:])
+
+def _bounded_step(r, jacs, lam, floors, kinds, v, lo, hi, bounded):
+    """Levenberg-Marquardt step with bounds (active set): parameters at a bound whose step and gradient both point
+    outwards are kept fixed (their columns of the Jacobian are set to 0) and the step of the other parameters is computed
+    again, until no other parameter at a bound points outwards (or after len(bounded)+2 passes: remaining steps
+    pointing outwards are clipped by the caller).
+    With the gradient condition, the parameters kept at their bounds when the steps of the others vanish satisfy the
+    Karush-Kuhn-Tucker conditions
+
+    Parameters
+    ----------
+    r, jacs, lam, floors : residuals, Jacobians [Jl, Jp, Jg], damping and its floors, see _lm_step()
+    kinds : lists of names of the local, group and problem parameters
+    v : dict {name: array}, current values
+    lo, hi : dicts {name: float}, bounds
+    bounded : names of the fitted parameters with at least one finite bound
+
+    Returns
+    -------
+    steps of local [n, G, M, kl], group [n, G, kp] and problem [n, kg] parameters (0 for the parameters kept fixed)
+    """
+    steps = _lm_step(r, *jacs, lam, floors)
+    if len(bounded) == 0:
+        return steps
+    # Gradients of the cost (halved), local [n, G, M, kl], group [n, G, kp] and problem [n, kg]
+    grads = [np.einsum('ngmki,ngmk->ngmi', jacs[0], r), np.einsum('ngmki,ngmk->ngi', jacs[1], r),
+             np.einsum('ngmki,ngmk->ni', jacs[2], r)]
+    pinned = [np.zeros(step.shape, dtype=bool) for step in steps]
+    for _ in range(len(bounded) + 2):
+        new = False
+        for k, names in enumerate(kinds):
+            for j, name in enumerate(names):
+                if name not in bounded:
+                    continue
+                step, grad = steps[k][..., j], grads[k][..., j]
+                out = ((v[name] <= lo[name]) & (step < 0) & (grad >= 0)) | ((v[name] >= hi[name]) & (step > 0) & (grad <= 0))
+                out &= ~pinned[k][..., j]
+                if np.any(out):
+                    pinned[k][..., j] |= out
+                    new = True
+        if not new:
+            break
+        steps = _lm_step(r, *[np.where(_pinned_columns(p, J), 0.0, J) for p, J in zip(pinned, jacs)], lam, floors)
+    return [np.where(p, 0.0, step) for p, step in zip(pinned, steps)]
+
 def _lm_core(prob, vals, bounds, max_iter, ftol, xtol):
-    """Batched Levenberg-Marquardt minimization for _lm_fit() (vals is updated in place). Returns converged [N]"""
+    """Batched Levenberg-Marquardt minimization for _lm_fit() (vals is updated in place). Returns converged [N]
+
+    Bounds are handled with an active set (see _bounded_step()): convergence is tested on the steps of the parameters
+    that are not kept at their bounds. Problems that reach max_iter iterations, or whose damping exceeds 1e12 (no step
+    decreases the cost), are not converged: e.g. some fits whose minimum is where the model is flat (rate*x+offset=0
+    at some delays, for the 'parabolic' and 'affine' models), where the linearized models miss the curvature of the cost
+    """
     N = prob.y.shape[0]
     r = prob.Evaluate(np.arange(N), vals)
     cost = np.sum(r * r, axis=(1, 2, 3))
@@ -852,15 +973,20 @@ def _lm_core(prob, vals, bounds, max_iter, ftol, xtol):
     converged = ~active
     lo = {name: bounds.get(name, (-np.inf, np.inf))[0] for name in prob.fitted}
     hi = {name: bounds.get(name, (-np.inf, np.inf))[1] for name in prob.fitted}
+    bounded = [name for name in prob.fitted if (np.isfinite(lo[name]) or np.isfinite(hi[name]))]
+    kinds = [prob.local, prob.group, prob.glob]
+    # Floors of the damping for joint fits of many curves only (see _LMProblem.DampFloors())
+    joint = len(prob.group) + len(prob.glob) > 0
     for _ in range(max_iter):
         idx = np.flatnonzero(active)
         if idx.size == 0:
             break
         v = {name: vals[name][idx] for name in prob.names}
         r, Jl, Jp, Jg = prob.Evaluate(idx, v, jac=True)
-        steps = _lm_step(r, Jl, Jp, Jg, lam[idx])
+        floors = prob.DampFloors(idx, v) if joint else None
+        steps = _bounded_step(r, [Jl, Jp, Jg], lam[idx], floors, kinds, v, lo, hi, bounded)
         trial = dict(v)
-        for names, step in zip([prob.local, prob.group, prob.glob], steps):
+        for names, step in zip(kinds, steps):
             for j, name in enumerate(names):
                 trial[name] = np.clip(v[name] + step[..., j], lo[name], hi[name])
         r_new = prob.Evaluate(idx, trial)
@@ -899,9 +1025,10 @@ def _lm_fit(y, w, x, q, model, values, local, group=(), glob=(), bounds=None, ma
     local : names of the parameters fitted for every curve (e.g. ['rate', 'offset', 'beta'])
     group : names of the parameters fitted for every group, shared by its M curves (e.g. one value per pixel)
     glob : names of the parameters fitted for every problem, shared by all its curves
-    bounds : dict {name: (min, max)} for fitted parameters (no bounds if not given)
-    max_iter, ftol, xtol : stops after max_iter iterations, or when the relative decrease of the cost is below ftol,
-             or when the steps of all parameters are below xtol * (|value| + xtol)
+    bounds : dict {name: (min, max)} for fitted parameters (no bounds if not given). Parameters at a bound
+             are kept there while their steps point outwards (active set, see _bounded_step())
+    max_iter, ftol, xtol : stops after max_iter iterations (not converged), or when the relative decrease of the cost
+             is below ftol, or when the steps of all parameters are below xtol * (|value| + xtol)
 
     Returns
     -------
@@ -950,8 +1077,8 @@ def _curve_stats(w, x):
     distinct = valid.copy()
     distinct[..., 1:] &= (xs[..., 1:] != xs[..., :-1])
     n_nz = np.count_nonzero(w & (x != 0), axis=-1)
-    xmax = np.max(np.where(w, x, -np.inf), axis=-1)
-    xmin = np.min(np.where(w, x, np.inf), axis=-1)
+    xmax = np.max(np.where(w, x, -np.inf), axis=-1, initial=-np.inf)
+    xmin = np.min(np.where(w, x, np.inf), axis=-1, initial=np.inf)
     with np.errstate(invalid='ignore'):
         all_equal = (xmax - xmin) <= 1e-9 * np.maximum(np.abs(xmax), np.abs(xmin))
     return n_nz, np.count_nonzero(distinct, axis=-1), all_equal
@@ -959,7 +1086,7 @@ def _curve_stats(w, x):
 def _grid_rate_guess(y, w, x, q, model, values, offset, n_grid=40):
     """Initial guess of the rate of curves [N, K]: best of n_grid log-spaced rates, giving q*displacements
     up to model.MaxDr() at the shortest nonzero delay. values: dict {name: array [N]}; offset: array [N]"""
-    xmin = np.min(np.where(w & (x != 0), np.abs(x), np.inf), axis=-1)
+    xmin = np.min(np.where(w & (x != 0), np.abs(x), np.inf), axis=-1, initial=np.inf)
     vb = {name: np.asarray(values[name], dtype=float)[:, None] for name in model.params}
     with np.errstate(divide='ignore', invalid='ignore'):
         rmax = model.MaxDr(np.asarray(values.get('beta', 1.0), dtype=float)) / (q * xmin)
@@ -975,7 +1102,8 @@ def _grid_rate_guess(y, w, x, q, model, values, offset, n_grid=40):
             best_rate = np.where(better, rate, best_rate)
     return best_rate
 
-def _fit_corr_curves(y, w, x, q, model, values, free, fit_offset, offset, bounds, rate_guess=None):
+def _fit_corr_curves(y, w, x, q, model, values, free, fit_offset, offset, bounds, rate_guess=None, grid_nonpositive=False,
+                     artificial=None):
     """Nonlinear fits of independent curves of correlations, with a constant rate
 
     Parameters
@@ -985,20 +1113,29 @@ def _fit_corr_curves(y, w, x, q, model, values, free, fit_offset, offset, bounds
     free : names of parameters of the model fitted with the rate
     fit_offset : if True, fit the offset, otherwise fix it to offset (array [N])
     rate_guess : None (from the inverted correlations, or a grid search if they cannot be inverted), or array [N]
+    grid_nonpositive : if True, initial rates <= 0 from the inverted correlations are replaced by a grid search, as
+             they are if free is not empty: the Jacobian of the rate vanishes at rate=0, where a rate fitted with
+             parameters of the model would remain. Use it when the rates are initial guesses of fits of the parameters
+    artificial : None, or boolean array [N, L]: data that are not measurements (the correlation at zero delay
+             of rate_timetrace()). They are fitted, but not counted in the degrees of freedom of the errors
 
     Returns
     -------
-    dict with arrays [N]: 'rate', 'offset', 'rate_err', 'offset_err', 'rss', 'n', 'params' and 'params_err'
+    dict with arrays [N]: 'rate', 'offset', 'rate_err', 'offset_err', 'rss', 'n', 'converged', 'params' and 'params_err'
     (dicts {name: array [N]} for names in free). NaN for curves without enough data (at least one delay
-    different from 0, and as many distinct delays as fitted parameters)
+    different from 0, and as many distinct delays as fitted parameters; with the offset fixed to 0, the model
+    is even in the delay and does not depend on the rate at zero delay: only distinct nonzero absolute delays count)
     """
     N = y.shape[0]
     local = ['rate'] + (['offset'] if fit_offset else []) + list(free)
     n_nz, n_distinct, _ = _curve_stats(w, x)
+    offset = np.zeros(N) if fit_offset else np.broadcast_to(np.asarray(offset, dtype=float), (N,))
+    if not fit_offset:
+        n_distinct = np.where(offset == 0, _curve_stats(w & (x != 0), np.abs(x))[1], n_distinct)
     ok = (n_nz > 0) & (n_distinct >= len(local))
     w = w & ok[:, None]
+    n_artificial = np.zeros(N, dtype=int) if artificial is None else np.count_nonzero(w & artificial, axis=-1)
     wc, yc, xc = _compress_curves(w, y, np.where(w, x, 0.0))
-    offset = np.zeros(N) if fit_offset else np.broadcast_to(np.asarray(offset, dtype=float), (N,))
     values = {name: np.broadcast_to(np.asarray(values[name], dtype=float), (N,)) for name in model.params}
     if rate_guess is None:
         # Initial guess: linear fit of displacements from inverted correlations
@@ -1010,6 +1147,10 @@ def _fit_corr_curves(y, w, x, q, model, values, free, fit_offset, offset, bounds
         rate0 = np.broadcast_to(np.asarray(rate_guess, dtype=float), (N,)).copy()
         off0 = offset
     bad = ok & ~np.isfinite(rate0)
+    if rate_guess is None and (grid_nonpositive or len(free) > 0):
+        # e.g. all correlations above the initial d0, inverted into zero displacements
+        with np.errstate(invalid='ignore'):
+            bad |= ok & (rate0 <= 0)
     if np.any(bad):
         rate0 = rate0.copy()
         off0 = np.array(off0)
@@ -1021,6 +1162,7 @@ def _fit_corr_curves(y, w, x, q, model, values, free, fit_offset, offset, bounds
     bounds = {name: bounds[name] for name in free}
     vals, info = _lm_fit(yc[:, None, None], wc[:, None, None], xc[:, None, None], q, model, init, local, bounds=bounds)
     vals = {name: v[:, 0, 0] for name, v in vals.items()}
+    converged = info['converged']
     info = {key: info[key][:, 0, 0] for key in ['n', 'rss', 'cov_local']}
     rate, fit_off = vals['rate'], vals['offset']
     # The model is even in rate*x+offset: report the solution with a positive rate
@@ -1028,15 +1170,16 @@ def _fit_corr_curves(y, w, x, q, model, values, free, fit_offset, offset, bounds
     rate = np.where(flip, -rate, rate)
     fit_off = np.where(flip & fit_offset, -fit_off, fit_off)
     n = info['n']
+    n_dof = n - n_artificial
     rss = info['rss']
     with np.errstate(invalid='ignore', divide='ignore'):
-        s2 = np.where(n > len(local), rss / (n - len(local)), np.nan)
+        s2 = np.where(n_dof > len(local), rss / (n_dof - len(local)), np.nan)
         err = np.sqrt(np.diagonal(info['cov_local'], axis1=-2, axis2=-1) * s2[:, None])
     bad = ~ok | ~np.isfinite(rss)
     nan_if_bad = lambda a: np.where(bad, np.nan, a)
     res = {'rate': nan_if_bad(rate), 'rss': nan_if_bad(rss), 'n': np.where(ok, n, 0), 'rate_err': nan_if_bad(err[:, 0]),
            'offset': np.where(bad & fit_offset, np.nan, fit_off), 'offset_err': nan_if_bad(err[:, 1]) if fit_offset else np.full(N, np.nan),
-           'params': {}, 'params_err': {}}
+           'converged': converged | bad, 'params': {}, 'params_err': {}}
     for j, name in enumerate(free):
         res['params'][name] = nan_if_bad(vals[name])
         res['params_err'][name] = nan_if_bad(err[:, local.index(name)])
@@ -1068,7 +1211,8 @@ def fit_rate_corr(dt, corr, corr_model='parabolic', q=1.0, params=None, offset=0
     -------
     dict with
         'rate' : best fit rate (NaN if data are not enough to fit: at least a nonzero delay, and as many
-                 distinct delays as fitted parameters). The positive solution is given if offset is fitted or 0
+                 distinct delays as fitted parameters; with offset=0, delays of opposite signs count once).
+                 The positive solution is given if offset is fitted or 0
         'offset' : best fit (or fixed) offset
         'rss' : sum of squared residuals
         'rate_err', 'offset_err' : standard errors, estimated from the Jacobian of the fit
@@ -1076,6 +1220,8 @@ def fit_rate_corr(dt, corr, corr_model='parabolic', q=1.0, params=None, offset=0
         'params' : dict {name: value} of all parameters of the model (fitted or fixed)
         'params_err' : dict {name: standard error} of the fitted parameters
         'n' : number of data fitted
+        'converged' : False if the fit stopped before converging: maximum number of iterations reached, or no step
+                 decreasing the cost found (a warning is logged)
     """
     model = CorrModel(corr_model)
     specs = validate_params(model, params)
@@ -1096,6 +1242,9 @@ def fit_rate_corr(dt, corr, corr_model='parabolic', q=1.0, params=None, offset=0
     out['n'] = int(res['n'][0])
     out['params'] = {name: (float(res['params'][name][0]) if name in free else spec['value']) for name, spec in specs.items()}
     out['params_err'] = {name: float(res['params_err'][name][0]) for name in free}
+    out['converged'] = bool(res['converged'][0])
+    if not out['converged']:
+        logger.warning('fit_rate_corr(): the fit of correlations did not converge')
     return out
 
 
@@ -1167,7 +1316,9 @@ def tune_lag_mask(try_mask, lagzero_idx, mask_opening=None, consec_only=True, ma
             cur_both = use_mask[z+1:z+1+r_max] & use_mask[z-r_max:z][::-1]
             use_mask[z+1:z+1+r_max] = cur_both
             use_mask[z-r_max:z] = cur_both[::-1]
+        # Delays without a counterpart of opposite sign (up to version 1.1, only positive ones were removed)
         use_mask[z+1+r_max:] = False
+        use_mask[:z-r_max] = False
 
     # Only use zero lag correlation when dealing with signed lagtimes
     use_mask[z] = signed_lags
@@ -1311,17 +1462,19 @@ def _estimate_shared(corr, mask, x, q, model, specs, fit_offset):
     y = np.moveaxis(corr, 1, -1)
     w = np.moveaxis(mask, 1, -1)
     xx = np.broadcast_to(x.T[np.newaxis], y.shape)
-    # Times with too few data to fit the local parameters are not used
-    n_nz, n_distinct, _ = _curve_stats(w, xx)
+    # Times with too few data to fit the local parameters are not used (as in _fit_corr_curves(): without offset,
+    # the model is even in the delay)
+    n_nz, n_distinct, _ = _curve_stats(w, xx if fit_offset else np.abs(xx))
     w = w & ((n_nz > 0) & (n_distinct >= len(local)))[..., None]
     wc, yc, xc = _compress_curves(w, y, np.where(w, xx, 0.0))
     n_k = yc.shape[-1]
     values = {name: spec['value'] for name, spec in specs.items()}
 
     # Initial rates and offsets: fits of every time with the initial values of the parameters
+    # (initial rates <= 0 are not used: a rate at 0 could not move in the joint fit, see _fit_corr_curves())
     first = _fit_corr_curves(yc.reshape(n_px*n_t, n_k), wc.reshape(n_px*n_t, n_k), xc.reshape(n_px*n_t, n_k), q, model,
                              {name: np.full(n_px*n_t, values[name]) for name in model.params}, [], fit_offset,
-                             np.zeros(n_px*n_t), bounds)
+                             np.zeros(n_px*n_t), bounds, grid_nonpositive=True)
     init = {name: np.full((n_px, n_t), values[name]) for name in model.params}
     init['rate'] = np.where(np.isfinite(first['rate']), first['rate'], 0.0).reshape(n_px, n_t)
     init['offset'] = np.where(np.isfinite(first['offset']), first['offset'], 0.0).reshape(n_px, n_t)
@@ -1360,6 +1513,9 @@ def _estimate_shared(corr, mask, x, q, model, specs, fit_offset):
             for j, name in enumerate(pixel):
                 values[name] = fit[name][:, 0]
                 errors[name] = np.where(n_curves > 0, np.sqrt(info['cov_group'][:, 0, j, j] * s2), np.nan)
+        if not np.all(info['converged']):
+            logger.warning('Joint fit of pixel parameters ' + str(pixel) + ' did not converge for {0} of {1} pixels'.format(
+                           np.count_nonzero(~info['converged']), n_px))
     return values, errors
 
 def rate_timetrace(corr, lags, dt=1.0, lag_flip=None, times=None, corr_model='parabolic', q=1.0, params=None,
@@ -1435,6 +1591,7 @@ def rate_timetrace(corr, lags, dt=1.0, lag_flip=None, times=None, corr_model='pa
                 cannot be fitted: the average of the offsets at the previous times is used
     fit_corr : if False, fit displacements obtained by inverting correlations (see above).
                 if True, skip the inversion and fit correlations with a nonlinear least-squares fit
+                (a warning gives the number of fits that did not converge, if any)
     fit_yrange : None or [min, max]. If set, only fit data in this range. min or max can be None (no bound)
                 if fit_corr==False, range of displacements (absolute values, in units of 1/q)
                 if fit_corr==True, range of correlation values
@@ -1478,11 +1635,12 @@ def rate_timetrace(corr, lags, dt=1.0, lag_flip=None, times=None, corr_model='pa
     free = _names_with_mode(specs, 'free')
     fit_offset = method in ['linfit', 'lstsq_wint']
 
-    # Set the row of zero delay to d0 and set zero correlations to NaN
-    corr[:, zero_lidx, :] = values['d0']
+    # Set zero correlations to NaN. The zero delay is kept in the first mask, whatever the cutoff:
+    # it starts the runs of consecutive negative delays (see tune_lag_mask())
     corr[corr == 0] = np.nan
     with np.errstate(invalid='ignore'):
         try_mask = corr > conservative_cutoff
+    try_mask[:, zero_lidx, :] = True
     use_mask = tune_lag_mask(try_mask, zero_lidx, mask_opening, consec_only, max_holes, symm_only, signed_lags,
                              corrdata=corr, generous_cutoff=generous_cutoff, axis=1)
 
@@ -1496,6 +1654,14 @@ def rate_timetrace(corr, lags, dt=1.0, lag_flip=None, times=None, corr_model='pa
         values, shared_err = _estimate_shared(corr, est_mask, x, q, model, specs, fit_offset)
     px_values = {name: (np.reshape(v, (n_px, 1)) if np.ndim(v) > 0 else v) for name, v in values.items()}
 
+    # Row of zero delay: artificial correlation d0 (the value of every pixel, if estimated), fitted with signed_lags or if
+    # there are too few data. It is not counted in the degrees of freedom of the errors
+    corr[:, zero_lidx, :] = px_values['d0']
+    artificial = (np.arange(n_lag) == zero_lidx)
+    if specs['d0']['mode'] == 'free':
+        # d0 fitted at every time: the artificial correlation (its initial value) would bias it
+        use_mask[:, zero_lidx, :] = False
+
     if fit_corr:
         use_mask &= _in_yrange(corr, fit_yrange)
         y = np.moveaxis(corr, 1, -1).reshape(n_px*n_t, n_lag)
@@ -1505,18 +1671,22 @@ def rate_timetrace(corr, lags, dt=1.0, lag_flip=None, times=None, corr_model='pa
         bounds = {name: spec['bounds'] for name, spec in specs.items()}
         n_nz, _, all_equal = _curve_stats(w, xc)
         fallback = (n_nz > 0) & all_equal & fit_offset
-        res = _fit_corr_curves(y, w & ~fallback[:, None], xc, q, model, cur_values, free, fit_offset, np.zeros(n_px*n_t), bounds)
+        res = _fit_corr_curves(y, w & ~fallback[:, None], xc, q, model, cur_values, free, fit_offset, np.zeros(n_px*n_t), bounds,
+                               artificial=artificial[np.newaxis])
         if np.any(fallback):
             # Not enough lags to fit the offset: use the average of the offsets fitted at previous times
             fb_offset = _running_offsets(res['offset'].reshape(n_px, n_t), fallback.reshape(n_px, n_t)).reshape(-1)
             res_fb = _fit_corr_curves(y[fallback], w[fallback], xc[fallback], q, model, {name: v[fallback] for name, v in cur_values.items()},
-                                      free, False, fb_offset[fallback], bounds)
-            for key in ['rate', 'offset', 'rate_err', 'rss', 'n']:
+                                      free, False, fb_offset[fallback], bounds, artificial=artificial[np.newaxis])
+            for key in ['rate', 'offset', 'rate_err', 'rss', 'n', 'converged']:
                 res[key][fallback] = res_fb[key]
             res['offset_err'][fallback] = np.nan
             for name in free:
                 res['params'][name][fallback] = res_fb['params'][name]
                 res['params_err'][name][fallback] = res_fb['params_err'][name]
+        if not np.all(res['converged']):
+            logger.warning('rate_timetrace(): {0} of {1} fits of correlations did not converge'.format(
+                           np.count_nonzero(~res['converged']), np.count_nonzero(res['n'] > 0)))
         res = {key: (val.reshape(n_px, n_t) if key not in ['params', 'params_err'] else {name: v.reshape(n_px, n_t) for name, v in val.items()})
                for key, val in res.items()}
     else:
@@ -1528,13 +1698,15 @@ def rate_timetrace(corr, lags, dt=1.0, lag_flip=None, times=None, corr_model='pa
         use_mask &= _in_yrange(dr, fit_yrange)
         if signed_lags:
             dr = dr * lagsign[:, np.newaxis]
-        res = _linear_fits(x[np.newaxis], dr, use_mask, method, offset=0.0, axis=1)
+        art = artificial[np.newaxis, :, np.newaxis]
+        res = _linear_fits(x[np.newaxis], dr, use_mask, method, offset=0.0, axis=1, artificial=art)
         if np.any(res['fallback']):
             # Not enough lags to fit the intercept: use the average of the intercepts fitted at previous times
-            res = _linear_fits(x[np.newaxis], dr, use_mask, method, offset=_running_offsets(res['offset'], res['fallback']), axis=1)
+            res = _linear_fits(x[np.newaxis], dr, use_mask, method, offset=_running_offsets(res['offset'], res['fallback']), axis=1,
+                               artificial=art)
         res['params'], res['params_err'] = {}, {}
-    res.pop('fallback', None)
-    res.pop('n', None)
+    for key in ['fallback', 'n', 'converged']:
+        res.pop(key, None)
 
     for name in model.params:
         if specs[name]['mode'] == 'free':

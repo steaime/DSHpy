@@ -25,7 +25,7 @@ To add your own artists to a figure in the style of a Plotter, create them in a
 
 Presets (Plotter(style=...) or SetStyle()):
 - 'origin' (default): close to the default 2D graph templates of OriginLab Origin (see below)
-- 'matlab': default axes of MATLAB (R2014b and later): colour order #0072BD, #D95319, #EDB120, #7E2F8E,
+- 'matlab': default axes of MATLAB (R2014b and later): color order #0072BD, #D95319, #EDB120, #7E2F8E,
             #77AC30, #4DBEEE, #A2142F; Arial (metrically identical to Helvetica, the font of MATLAB; or Helvetica,
             DejaVu Sans) 10 pt, axis labels and titles 11 pt
             (LabelFontSizeMultiplier and TitleFontSizeMultiplier 1.1), bold titles; box on, with ticks on
@@ -36,9 +36,9 @@ Presets (Plotter(style=...) or SetStyle()):
 
 Origin style: choices and sources
 ---------------------------------
-- Colours: the colour increment list of grouped plots, Black, Red, Blue, Magenta, Olive, Navy, Violet,
-  Purple, Wine, Dark Cyan, Royal, Orange, followed by Pink and Dark Gray, the other dark colours of the list.
-  RGB values from the LabTalk reference, "List of Colors" (Origin's "Classic" colour list,
+- Colors: the color increment list of grouped plots, Black, Red, Blue, Magenta, Olive, Navy, Violet,
+  Purple, Wine, Dark Cyan, Royal, Orange, followed by Pink and Dark Gray, the other dark colors of the list.
+  RGB values from the LabTalk reference, "List of Colors" (Origin's "Classic" color list,
   https://docs.originlab.com/labtalk/ref/list-of-colors/). Note that Origin's Olive is (0, 128, 0), a dark green
 - Symbols: the symbol increment list, square, circle, up triangle, down triangle, diamond, left triangle,
   right triangle, hexagon, star, pentagon (LabTalk reference, "List of Symbol Shapes", shapes 1-5 and 15-19,
@@ -52,7 +52,7 @@ Origin style: choices and sources
   axis titles and titles. Origin uses 22 pt on its graph page: 18 pt here, to keep figures with several
   panels readable (SetFont(size=22) for Origin's value). Mathematical text in STIX sans
 - Data plots: lines 1.5 pt; error bars with caps; legend in a thin black rectangular frame, opaque, no shadow
-- Colormap: viridis. Origin's default palette for colour maps (Rainbow) is not perceptually uniform:
+- Colormap: viridis. Origin's default palette for color maps (Rainbow) is not perceptually uniform:
   SetColormap('rainbow') to get it
 The numeric values (thicknesses, lengths, sizes) are those of Origin's classic default templates
 (Origin up to 2025a: Origin 2025b changed the defaults, https://docs.originlab.com/quick-help/why-graph-looks-different-in-2025b/).
@@ -72,6 +72,7 @@ Generic methods (Image, ImageGrid, Curves) can be called on the axes of another 
 """
 
 import contextlib
+import copy
 import logging
 import os
 import re
@@ -79,6 +80,7 @@ import re
 import numpy as np
 import matplotlib
 import matplotlib.pyplot as plt
+from matplotlib import cbook
 from matplotlib import cycler
 from matplotlib import font_manager
 from matplotlib import patheffects
@@ -122,6 +124,8 @@ _style_keys = ['font.family', 'font.size', 'axes.labelsize', 'axes.titlesize', '
 _mpl_version = tuple(int(v) for v in re.findall(r'\d+', matplotlib.__version__)[:2])
 # matplotlib >= 3.5: layout='constrained'; older versions: constrained_layout=True
 _layout_kw = {'layout': 'constrained'} if _mpl_version >= (3, 5) else {'constrained_layout': True}
+# keywords of matplotlib.pyplot.figure() setting the layout: if one is given, _layout_kw is not used
+_layout_keys = ['layout', 'constrained_layout', 'tight_layout']
 
 
 def _AvailableFonts(candidates):
@@ -230,6 +234,15 @@ def _AxesList(axes):
     return [a for a in np.ravel(axes) if isinstance(a, Axes)]
 
 
+def _FiniteRange(images):
+    """Minimum and maximum of the finite (and not masked) values of a list of arrays, (None, None) if there are none"""
+    values = [np.ma.compressed(np.ma.masked_invalid(img)) for img in images]
+    values = [v for v in values if v.size > 0]
+    if len(values) == 0:
+        return None, None
+    return min(np.min(v) for v in values), max(np.max(v) for v in values)
+
+
 class _LogMinorFormatter(ticker.LogFormatterSciNotation):
     """Labels of minor ticks on logarithmic axes. When the axis spans less than one decade, matplotlib labels
     the minor ticks 2, 3, 4 and 6 times a power of 10, which overlap with large fonts: here only 2 and 5"""
@@ -288,10 +301,15 @@ def _ReadIavg(fpath):
     time_cols = [i for i, h in enumerate(hdr) if re.match(r'^t[-+]?[\d.]', h)]
     if len(time_cols) == 0:
         raise ValueError('No time column (t...) in the header of ' + str(fpath))
-    num_coords = time_cols[0]
     data = np.loadtxt(fpath, delimiter='\t', comments='#', ndmin=2)
+    # coordinate columns: those before the times (the header of files written by
+    # ROIproc before version 1.2 may name more coordinates than the file has)
+    num_coords = data.shape[1] - len(time_cols)
+    if num_coords < 0:
+        raise ValueError('{0} columns in {1}, fewer than its {2} times'.format(data.shape[1], fpath, len(time_cols)))
+    coord_names = hdr[:min(time_cols[0], num_coords)] + ['coord{0}'.format(i) for i in range(time_cols[0], num_coords)]
     times = np.asarray([float(re.findall(r'[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?', hdr[i])[0]) for i in time_cols])
-    return data[:, num_coords:].T, times, data[:, :num_coords], hdr[:num_coords]
+    return data[:, num_coords:].T, times, data[:, :num_coords], coord_names
 
 
 def _ROIFileIndex(fname):
@@ -336,7 +354,7 @@ class Plotter():
             raise ValueError('Unknown style {0}: available styles are {1}'.format(name, PRESETS))
         preset = presets[name]()
         self._name = name
-        self._rc = dict(preset['rc'])
+        self._rc = copy.deepcopy(preset['rc'])
         self._font_scale = dict(preset['font_scale'])
         self._markers = list(preset['markers'])
         self._filled = bool(preset['filled'])
@@ -358,7 +376,7 @@ class Plotter():
             'minor_ticks' : number of minor ticks between major ticks, on linear axes
             'colormap' :    name of the colormap
         """
-        return {'name': self._name, 'rcParams': dict(self._rc), 'markers': list(self._markers),
+        return {'name': self._name, 'rcParams': copy.deepcopy(self._rc), 'markers': list(self._markers),
                 'filled_markers': self._filled, 'minor_ticks': self._minor_ticks, 'colormap': self._cmap}
 
     def SetFont(self, family=None, size=None):
@@ -440,19 +458,19 @@ class Plotter():
             self._rc['axes.grid'] = bool(grid)
 
     def SetColors(self, colors):
-        """Sets the colours used in turn for successive data series
+        """Sets the colors used in turn for successive data series
 
         Parameters
         ----------
-        colors : list of matplotlib colours (names, '#RRGGBB', RGB tuples)
+        colors : list of matplotlib colors (names, '#RRGGBB', RGB tuples)
         """
         if isinstance(colors, str):
             colors = [colors]
         if len(colors) == 0:
-            raise ValueError('Empty colour list')
+            raise ValueError('Empty color list')
         for c in colors:
             if not matplotlib.colors.is_color_like(c):
-                raise ValueError('{0} is not a colour'.format(c))
+                raise ValueError('{0} is not a color'.format(c))
         self._rc['axes.prop_cycle'] = cycler(color=list(colors))
 
     def SetColormap(self, name):
@@ -507,17 +525,20 @@ class Plotter():
                    Otherwise, existing axes: one Axes, or a sequence of at least nrows*ncols Axes
         figsize :  None (default size of the style, scaled for several panels) or (width, height) in inches
         flatten :  if True, several axes are yielded as a 1D array
-        subplots_kw : other arguments of plt.subplots()
+        subplots_kw : other arguments of plt.subplots(). Layout keywords (layout, constrained_layout,
+                   tight_layout) replace the constrained layout of the style
 
         Yields
         ------
         fig :  figure (the root figure of ax, if ax is given)
         axes : one Axes if nrows*ncols==1, otherwise an array of Axes
+
+        If the method raises an exception, the figure created here is closed
         """
         num_panels = nrows * ncols
         with self.Context():
             if ax is None:
-                kw = dict(_layout_kw)
+                kw = {} if any(key in subplots_kw for key in _layout_keys) else dict(_layout_kw)
                 kw.update(subplots_kw)
                 fig, axes = plt.subplots(nrows, ncols, figsize=self._FigSize(nrows, ncols) if figsize is None else figsize, **kw)
                 if flatten and num_panels > 1:
@@ -531,7 +552,12 @@ class Plotter():
                     axes = ax_list[0]
                 else:
                     axes = np.asarray(ax_list[:num_panels], dtype=object) if flatten else ax
-            yield fig, axes
+            try:
+                yield fig, axes
+            except Exception:
+                if ax is None:
+                    plt.close(fig)
+                raise
 
     def _StyleAxes(self, ax):
         """Sets on ax the tick and frame properties of the style, and minor ticks on linear axes
@@ -577,7 +603,7 @@ class Plotter():
         return fig, axes
 
     def _SeriesKw(self, idx, style='markers', **kw):
-        """Keyword arguments of ax.plot() for the idx-th data series: colour and marker of the style
+        """Keyword arguments of ax.plot() for the idx-th data series: color and marker of the style
 
         Parameters
         ----------
@@ -587,13 +613,14 @@ class Plotter():
         """
         if style not in _curve_styles:
             raise ValueError('style must be one of {0}, not {1}'.format(_curve_styles, style))
+        kw = cbook.normalize_kwargs(kw, Line2D)  # aliases (ls, c, mfc...) -> full names
         colors = self._Colors()
         res = {'color': colors[idx % len(colors)]}
         if style in ['markers', 'both']:
             res['marker'] = self._markers[idx % len(self._markers)]
         res['linestyle'] = 'none' if style == 'markers' else '-'
         res.update(kw)
-        if 'marker' in res and 'markerfacecolor' not in kw and 'mfc' not in kw:
+        if 'marker' in res and 'markerfacecolor' not in kw:
             res['markerfacecolor'] = res['color'] if self._filled else 'none'
         return res
 
@@ -632,7 +659,7 @@ class Plotter():
         kw = {'cmap': self._cmap if cmap is None else cmap, 'vmin': vmin, 'vmax': vmax, 'extent': extent,
               'origin': 'upper', 'interpolation': self._rc.get('image.interpolation', 'nearest')}
         kw.update(imshow_kw)
-        im = ax.imshow(np.asarray(data), **kw)
+        im = ax.imshow(np.asanyarray(data), **kw)
         cbar = None
         if colorbar:
             cbar = self._Colorbar(fig, ax, im, colorbar_label)
@@ -642,8 +669,13 @@ class Plotter():
     def _Colorbar(fig, ax, mappable, label=None):
         """Colorbar on the right of ax, as high as the image drawn in it (an inset axes follows the box
         of an image with equal aspect ratio, whereas fig.colorbar(ax=ax) takes the height of the whole axes)"""
-        x0, x1, y0, y1 = mappable.get_extent() if hasattr(mappable, 'get_extent') else (0, 1, 0, 1)
-        ratio = max(1.0, abs(y1 - y0) / max(abs(x1 - x0), 1e-12))  # height/width of the image box
+        aspect = ax.get_aspect()
+        if aspect == 'auto' or not hasattr(mappable, 'get_extent'):
+            ratio = 1.0  # the image fills the axes
+        else:
+            x0, x1, y0, y1 = mappable.get_extent()
+            aspect = 1.0 if aspect == 'equal' else float(aspect)
+            ratio = max(1.0, aspect * abs(y1 - y0) / max(abs(x1 - x0), 1e-12))  # height/width of the image box
         cax = ax.inset_axes([1.0 + 0.03 * ratio, 0.0, 0.05 * ratio, 1.0])
         cbar = fig.colorbar(mappable, cax=cax)
         if label is not None:
@@ -693,7 +725,7 @@ class Plotter():
         data :           2D array
         extent :         None (pixel indexes) or [x_left, x_right, y_bottom, y_top], as in matplotlib.pyplot.imshow()
         cmap :           None (colormap of the style) or name of a matplotlib colormap
-        vmin, vmax :     None (data range) or limits of the colour scale
+        vmin, vmax :     None (data range) or limits of the color scale
         colorbar :       if True, show a colorbar
         colorbar_label : label of the colorbar
         xlabel, ylabel, title : labels
@@ -705,7 +737,7 @@ class Plotter():
         -------
         fig, ax
         """
-        data = np.asarray(data)
+        data = np.asanyarray(data)
         if data.ndim != 2:
             raise ValueError('Image needs a 2D array, not an array of shape {0}'.format(data.shape))
         with self._Begin(ax) as (fig, ax):
@@ -724,8 +756,8 @@ class Plotter():
         titles :     None or list of str, one per image
         ncols :      number of columns (default: min(number of images, 4))
         cmap :       None (colormap of the style) or name of a matplotlib colormap
-        vmin, vmax : None or limits of the colour scale (same for all images)
-        same_scale : if True, all images share the same colour scale (range of all images, unless vmin, vmax
+        vmin, vmax : None or limits of the color scale (same for all images)
+        same_scale : if True, all images share the same color scale (range of all images, unless vmin, vmax
                      are given) and one colorbar, next to the last image. Otherwise each image has its own colorbar
         colorbar :   if True, show colorbars
         colorbar_label : label of the colorbar(s)
@@ -738,7 +770,7 @@ class Plotter():
         -------
         fig, axes : axes is a 1D array of Axes, one per panel (panels beyond the number of images are hidden)
         """
-        images = [np.asarray(img) for img in images]
+        images = [np.asanyarray(img) for img in images]
         num_img = len(images)
         if num_img == 0:
             raise ValueError('No image to show')
@@ -747,8 +779,9 @@ class Plotter():
         ncols = min(num_img, 4) if ncols is None else int(ncols)
         nrows = int(np.ceil(num_img / ncols))
         if same_scale:
-            vmin = np.nanmin([np.nanmin(img) for img in images]) if vmin is None else vmin
-            vmax = np.nanmax([np.nanmax(img) for img in images]) if vmax is None else vmax
+            data_min, data_max = _FiniteRange(images)
+            vmin = data_min if vmin is None else vmin
+            vmax = data_max if vmax is None else vmax
         if ax is not None:
             nrows, ncols = 1, num_img
         with self._Begin(ax, nrows, ncols) as (fig, axes):
@@ -764,12 +797,12 @@ class Plotter():
             if colorbar and same_scale:
                 self._Colorbar(fig, ax_list[num_img - 1], im, colorbar_label)
             self._Finish(fig, ax_list[:num_img], save_path, dpi)
-            return fig, axes
+            return fig, np.asarray(ax_list, dtype=object)
 
-    def Curves(self, x, ys, labels=None, errors=None, style='markers', xscale='linear', yscale='linear',
+    def Curves(self, x, ys, labels=None, errors=None, style='markers', xscale=None, yscale=None,
                xlabel=None, ylabel=None, title=None, legend=None, xlim=None, ylim=None,
                ax=None, save_path=None, dpi=None, **plot_kw):
-        """Plots one or several curves y(x), with the colours and markers of the style
+        """Plots one or several curves y(x), with the colors and markers of the style
 
         Parameters
         ----------
@@ -779,7 +812,8 @@ class Plotter():
         labels :   None or list of str, one per curve (str: one curve)
         errors :   None, or error bars with the same structure as ys
         style :    'markers' (default), 'lines' or 'both'
-        xscale, yscale : 'linear' or 'log'. Points <= 0 are not shown on logarithmic axes
+        xscale, yscale : 'linear', 'log', or None (default): linear on a new figure, unchanged on the axes ax.
+                   Points <= 0 are not shown on logarithmic axes
         xlabel, ylabel, title : labels
         legend :   None (legend if labels are given), True or False
         xlim, ylim : None or [min, max]
@@ -807,7 +841,12 @@ class Plotter():
             labels = [labels]
         if labels is not None and len(labels) != len(y_list):
             raise ValueError('{0} labels for {1} curves'.format(len(labels), len(y_list)))
+        new_axes = ax is None
         with self._Begin(ax) as (fig, ax):
+            if xscale is None:
+                xscale = 'linear' if new_axes else ax.get_xscale()
+            if yscale is None:
+                yscale = 'linear' if new_axes else ax.get_yscale()
             ax.set_xscale(xscale)
             ax.set_yscale(yscale)
             for i in range(len(y_list)):
@@ -839,7 +878,7 @@ class Plotter():
         physical_units : if True, axes in physical units (pixel size from the metadata, px_size),
                          otherwise in pixels. Axes show coordinates in the full image, also for a cropped image
         length_units :   None or str, units of px_size, for the axis labels (e.g. 'um')
-        cmap, vmin, vmax, colorbar, colorbar_label : colour scale, as in Image()
+        cmap, vmin, vmax, colorbar, colorbar_label : color scale, as in Image()
         title :          None (no title) or str
         ax :             None (new figure) or Axes to draw on
         save_path, dpi : save the figure, with this resolution
@@ -927,7 +966,7 @@ class Plotter():
         physical_units : if True, axes in physical units (px_size of the maps), otherwise in pixels of the maps
         length_units :   None or str, units of px_size, for the axis labels
         cmap :           None (colormap of the style) or name of a matplotlib colormap
-        vmin, vmax :     limits of the colour scale. None: 0 and 1 for correlations (lag > 0), data range for d0
+        vmin, vmax :     limits of the color scale. None: 0 and 1 for correlations (lag > 0), data range for d0
         colorbar :       if True, show a colorbar
         colorbar_label : None (default label) or str
         title :          None (no title) or str
@@ -943,7 +982,7 @@ class Plotter():
         lags = list(cmaps.MIindexes())
         if lag not in lags:
             raise ValueError('No correlation map for lag {0}: available lags are {1}'.format(lag, lags))
-        img = np.asarray(cmaps.GetImage(frame, MI_idx=lags.index(lag)))
+        img = np.asarray(_OpenSource(cmaps).GetImage(frame, MI_idx=lags.index(lag)))
         if lag != 0:
             vmin = 0.0 if vmin is None else vmin
             vmax = 1.0 if vmax is None else vmax
@@ -1089,9 +1128,15 @@ class Plotter():
             self._PlotSeries(axes[0], times, rate, 1, 'markers', err=err, label='fit')
             axes[0].legend()
             self._Labels(axes[0], None, ylabel, title)
-            half = 0.5 * (times[-1] - times[0]) / max(len(times) - 1, 1) if len(times) > 1 else 0.5
-            self._DrawImage(fig, axes[1], mask.astype(float), extent=[times[0] - half, times[-1] + half, len(signed) - 0.5, -0.5],
-                            cmap='Greys', vmin=0, vmax=1, colorbar=False, aspect='auto')
+            # one cell per sample time (also if times are not equally spaced) and per delay, first delay at the top
+            if len(times) > 1:
+                mid = 0.5 * (times[1:] + times[:-1])
+                t_edges = np.concatenate([[2 * times[0] - mid[0]], mid, [2 * times[-1] - mid[-1]]])
+            else:
+                t_edges = np.asarray([times[0] - 0.5, times[0] + 0.5])
+            axes[1].pcolormesh(t_edges, np.arange(len(signed) + 1) - 0.5, mask.astype(float), cmap='Greys',
+                               vmin=0, vmax=1, shading='flat')
+            axes[1].set_ylim(len(signed) - 0.5, -0.5)
             ticks = np.unique(np.round(np.linspace(0, len(signed) - 1, min(len(signed), 7))).astype(int))
             axes[1].set_yticks(ticks)
             axes[1].set_yticklabels(['{0:+.3g}'.format(signed[i]) for i in ticks])
@@ -1131,7 +1176,7 @@ class Plotter():
                          or its error ('<name>_err'): see RateMaps.GetMaps()
         physical_units : if True, axes in physical units (px_size of the maps), otherwise in pixels of the maps
         length_units :   None or str, units of px_size, for the axis labels
-        cmap, vmin, vmax, colorbar : colour scale, as in Image()
+        cmap, vmin, vmax, colorbar : color scale, as in Image()
         colorbar_label : None (name) or str
         title :          None (no title) or str
         ax :             None (new figure) or Axes to draw on
@@ -1213,7 +1258,7 @@ class Plotter():
         frame :          index of the frame (time) in the maps
         physical_units : if True, axes in physical units (px_size of the maps), otherwise in pixels of the maps
         length_units :   None or str, units of px_size, for the axis labels
-        cmap, vmin, vmax, colorbar : colour scale, as in Image()
+        cmap, vmin, vmax, colorbar : color scale, as in Image()
         colorbar_label : None (according to the output of RatioMaps: mean square displacement with q_values,
                          logarithm of the ratio, or ratio) or str
         title :          None (no title) or str
@@ -1229,12 +1274,12 @@ class Plotter():
         lags = list(stack.IdxList)
         if lag not in lags:
             raise ValueError('No ratio map for lag {0}: available lags are {1}'.format(lag, lags))
-        img = np.asarray(stack.GetImage(frame, MI_idx=lags.index(lag)), dtype=float)
+        img = np.asarray(_OpenSource(stack).GetImage(frame, MI_idx=lags.index(lag)), dtype=float)
         if colorbar_label is None:
             if not ratio_maps.log:
-                colorbar_label = r'$c_{{I,2}}/c_{{I,1}}$ ($\tau$={0})'.format(lag)
+                colorbar_label = r'$c_{{I,1}}/c_{{I,2}}$ ($\tau$={0})'.format(lag)
             elif ratio_maps.q_values is None:
-                colorbar_label = r'$\ln(c_{{I,2}}/c_{{I,1}})$ ($\tau$={0})'.format(lag)
+                colorbar_label = r'$\ln(c_{{I,1}}/c_{{I,2}})$ ($\tau$={0})'.format(lag)
             else:
                 colorbar_label = r'MSD ($\tau$={0})'.format(lag)
         extent, xlabel, ylabel = self._MapExtent(img, stack.GetPixelSize(), physical_units, length_units)
@@ -1657,5 +1702,6 @@ class Plotter():
             self._Labels(axes[0], r'decay rate $\Gamma$ [ms$^{-1}$]', 'amplitude')
             self._Labels(axes[1], r'$\Gamma/q^2$ [$\mu$m$^2$/ms]')
             axes[0].legend(fontsize='small')
-            fig.suptitle('CONTIN-like inversion')
+            if ax is None:
+                fig.suptitle('CONTIN-like inversion')
             return self._Finish(fig, axes, save_path, dpi)

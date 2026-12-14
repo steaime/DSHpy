@@ -4,6 +4,7 @@ fits of rates varying in time.
 
 The vectorized rate_timetrace() is compared with a reference implementation (_ref_rate_timetrace below), the
 per-time loop of version 1.1 with the changes of version 1.2 (see CHANGELOG)."""
+import logging
 import warnings
 
 import numpy as np
@@ -207,6 +208,22 @@ def test_compute_displ_multilag():
     np.testing.assert_array_equal(CMod.compute_displ_multilag(v, [1, 2], dt=0.5), res)
 
 
+def test_compute_displ_multilag_nan_and_invalid_lags():
+    """A NaN velocity only makes NaN the integrals that include it (v[0] is in none of them); time delays must be
+    positive integers"""
+    v = np.array([1.0, 1.0, np.nan, 1.0, 1.0, 1.0, 1.0])
+    res = CMod.compute_displ_multilag(v, [1, 2])
+    np.testing.assert_array_equal(res[0], [1, np.nan, 1, 1, 1, 1, np.nan])
+    np.testing.assert_array_equal(res[1], [np.nan, np.nan, 2, 2, 2, np.nan, np.nan])
+    v[0] = np.nan
+    np.testing.assert_array_equal(CMod.compute_displ_multilag(v, [1, 2]), res)
+    # delays as long as the timetrace: no pairs
+    assert np.all(np.isnan(CMod.compute_displ_multilag(v, [7, 9])))
+    for lags in [[0, 1], [-1], [1.5], [[1, 2]]]:
+        with pytest.raises(ValueError, match='positive integers'):
+            CMod.compute_displ_multilag(v, lags)
+
+
 def test_integral_operator_matches_compute_displ_multilag(rng):
     v = rng.uniform(0.5, 2.0, 30)
     lags = [1, 2, 5, 7]
@@ -240,6 +257,25 @@ def test_corr_from_rate(rng):
         CMod.corr_from_rate(rate, lags, times=times[:-1])
     with pytest.raises(ValueError, match='only fixed values'):
         CMod.corr_from_rate(rate, lags, params={'d0': {'mode': 'free'}})
+
+
+def test_corr_from_rate_nan_rate_and_invalid_lags():
+    """NaN rates only make NaN the correlations whose integrals include them (rate[0] is in none of them),
+    with or without image times; time delays must be positive integers"""
+    rate = np.full(12, 0.5)
+    rate[5] = np.nan
+    lags = [1, 3]
+    res = CMod.corr_from_rate(rate, lags)
+    for i, lag in enumerate(lags):
+        for j in range(12 - lag):
+            assert np.isnan(res[i, j]) == (j + 1 <= 5 <= j + lag)
+        assert np.all(np.isnan(res[i, 12 - lag:]))
+    rate[0] = np.nan
+    np.testing.assert_array_equal(CMod.corr_from_rate(rate, lags), res)
+    np.testing.assert_array_equal(CMod.corr_from_rate(rate, lags, times=np.arange(12.0)), res)
+    for lags in [[0], [-2, 1]]:
+        with pytest.raises(ValueError, match='positive integers'):
+            CMod.corr_from_rate(rate, lags)
 
 
 # ---------------------------------------------------------------- Fits at constant rate
@@ -287,6 +323,14 @@ def test_fit_rate_displ_special_cases():
     assert res['rate'] == pytest.approx(1.25) and res['rate_err'] == pytest.approx(0.25)
     with pytest.raises(ValueError):
         CMod.fit_rate_displ([1.0], [1.0], method='unknown')
+
+
+@pytest.mark.parametrize('method', CMod.FIT_METHODS)
+def test_fit_rate_displ_empty(method):
+    """No data: NaN results, with every method"""
+    res = CMod.fit_rate_displ([], [], method=method)
+    assert res['n'] == 0
+    assert all(np.isnan(res[key]) for key in ['rate', 'offset', 'rate_err', 'offset_err', 'rss'])
 
 
 @pytest.mark.parametrize('name, kw', [('parabolic', {}), ('affine', {}), ('strexp', {'beta': 0.8})])
@@ -357,11 +401,81 @@ def test_fit_rate_corr_free_parameters_and_bounds(rng):
     assert res_px['rate'] == res_free['rate'] and res_px['params']['beta'] == res_free['params']['beta']
 
 
+def test_fit_rate_corr_bounds_match_scipy(rng):
+    """Parameter on its bound: the fit is the constrained minimum of scipy's least_squares (steps that are only clipped
+    at the bounds can stop the fit before)"""
+    dt = np.linspace(0.05, 3, 25)
+    corr = CMod.CorrModel('strexp')(0.4 * dt, 2.5, d0=0.9, baseline=0.05, beta=1.7) + rng.normal(0, 0.003, dt.size)
+    params = {name: {'mode': 'free', 'value': v} for name, v in [('d0', 1.0), ('baseline', 0.0), ('beta', 1.0)]}
+    params['beta']['bounds'] = [0.2, 1.2]
+    res = CMod.fit_rate_corr(dt, corr, 'strexp', q=2.5, params=params)
+
+    def _resid(p):
+        return CMod.g2m1_strexp(p[0] * dt, 2.5, d0=p[1], baseline=p[2], beta=p[3]) - corr
+    lo, hi = [-np.inf, -np.inf, -np.inf, 0.2], [np.inf, np.inf, np.inf, 1.2]
+    ref = optimize.least_squares(_resid, [0.3, 1.0, 0.0, 1.0], bounds=(lo, hi), xtol=1e-15, ftol=1e-15, gtol=1e-15)
+    assert res['converged']
+    assert res['params']['beta'] == 1.2
+    assert res['rss'] == pytest.approx(2 * ref.cost, rel=1e-9)
+    np.testing.assert_allclose([res['rate'], res['params']['d0'], res['params']['baseline']], ref.x[:3], rtol=1e-6, atol=1e-8)
+
+
+def test_fit_rate_corr_bounded_fits_are_minima():
+    """Random fits with bounded d0, baseline and beta: restarted from their result, scipy's least_squares does not decrease
+    the cost (with steps only clipped at the bounds, many of them stopped before the constrained minimum)"""
+    rng = np.random.default_rng(1)
+    dt = np.array([1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30], dtype=float)
+    model = CMod.CorrModel('strexp')
+    lo, hi = np.array([-np.inf, 0.5, 0.0, 0.7]), np.array([np.inf, 1.0, 0.1, 1.5])
+    params = {name: {'mode': 'free', 'value': v, 'bounds': [lo[i], hi[i]]} for i, (name, v) in enumerate([('d0', 0.9), ('baseline', 0.0),
+                                                                                                         ('beta', 1.0)], start=1)}
+    n_at_bounds = 0
+    for _ in range(15):
+        rate, beta = 10 ** rng.uniform(-1.5, -0.3), rng.uniform(0.4, 1.8)
+        corr = model(rate * dt, 1.0, d0=rng.uniform(0.7, 0.95), baseline=rng.uniform(0, 0.05), beta=beta) + rng.normal(0, 0.01, dt.size)
+        res = CMod.fit_rate_corr(dt, corr, 'strexp', params=params)
+        p = np.array([res['rate'], res['params']['d0'], res['params']['baseline'], res['params']['beta']])
+
+        def _resid(p):
+            return model(p[0] * dt, 1.0, d0=p[1], baseline=p[2], beta=p[3]) - corr
+        ref = optimize.least_squares(_resid, p, bounds=(lo, hi), xtol=1e-15, ftol=1e-15, gtol=1e-15)
+        assert res['rss'] <= 2 * ref.cost * (1 + 1e-9) + 1e-15
+        n_at_bounds += np.count_nonzero((p == lo) | (p == hi))
+    assert n_at_bounds > 0
+
+
+def test_fits_report_non_convergence(rng, monkeypatch, caplog):
+    """Fits that reach the maximum number of iterations are reported ('converged' and a warning, version 1.2)"""
+    dt = np.linspace(0.05, 3, 25)
+    corr = CMod.CorrModel('strexp')(0.4 * dt, 2.5, d0=0.9, beta=1.7) + rng.normal(0, 0.003, dt.size)
+    params = {'beta': {'mode': 'free', 'bounds': [0.2, 3.0]}}
+    lags = np.arange(1, 11)
+    corr_t = CMod.corr_from_rate(np.full(30, 0.1), lags, corr_model='strexp', params={'d0': 0.9}) + rng.normal(0, 0.005, (len(lags), 30))
+
+    def _run():
+        res = CMod.fit_rate_corr(dt, corr, 'strexp', q=2.5, params=params)
+        CMod.rate_timetrace(corr_t, lags, corr_model='strexp', fit_corr=True)
+        CMod.rate_timetrace(corr_t, lags, corr_model='strexp', params={'d0': {'mode': 'pixel'}})
+        return res
+    with caplog.at_level(logging.WARNING, logger='DSH.CorrModels'):
+        assert _run()['converged']
+    assert len(caplog.records) == 0
+    lm_core = CMod._lm_core
+    monkeypatch.setattr(CMod, '_lm_core', lambda prob, vals, bounds, max_iter, ftol, xtol: lm_core(prob, vals, bounds, 1, ftol, xtol))
+    with caplog.at_level(logging.WARNING, logger='DSH.CorrModels'):
+        assert not _run()['converged']
+    messages = [record.getMessage() for record in caplog.records]
+    assert 'fit_rate_corr(): the fit of correlations did not converge' in messages
+    assert any(m.startswith('rate_timetrace(): ') and m.endswith(' fits of correlations did not converge') for m in messages)
+    assert any(m.startswith("Joint fit of pixel parameters ['d0'] did not converge") for m in messages)
+
+
 # ---------------------------------------------------------------- Lag masks
 
 def _ref_tune_lag_mask(try_mask, lagzero_idx, mask_opening=None, consec_only=True, max_holes=0, symm_only=False, signed_lags=False,
                        corrdata=None, generous_cutoff=0.0):
-    """Per-time selection of the delays of version 1.1, with the fix of the mask_opening loop"""
+    """Per-time selection of the delays of version 1.1, with the fixes of the mask_opening loop and of symm_only
+    (negative delays without a positive counterpart are removed too)"""
     temp_mask = np.array(try_mask, dtype=bool)
     if (mask_opening is not None and np.count_nonzero(try_mask) > 2):
         for cur_open_range in range(mask_opening, 2, -1):
@@ -399,6 +513,8 @@ def _ref_tune_lag_mask(try_mask, lagzero_idx, mask_opening=None, consec_only=Tru
                 cur_both = (use_mask[lagzero_idx+ilag_relpos] and use_mask[lagzero_idx-ilag_relpos])
                 use_mask[lagzero_idx+ilag_relpos] = cur_both
                 use_mask[lagzero_idx-ilag_relpos] = cur_both
+        for ilag_relpos in range(len(temp_mask)-lagzero_idx, lagzero_idx+1):
+            use_mask[lagzero_idx-ilag_relpos] = False
     use_mask[lagzero_idx] = signed_lags
     if (np.count_nonzero(use_mask) <= 1):
         use_mask[lagzero_idx] = True
@@ -431,6 +547,25 @@ def test_tune_lag_mask_vectorized(rng, lagzero_idx, n_lag, options):
     # 1D input, as before
     np.testing.assert_array_equal(CMod.tune_lag_mask(try_mask[0, :, 0], lagzero_idx, corrdata=corr[0, :, 0], generous_cutoff=0.2, **options),
                                   res[0, :, 0])
+
+
+def test_tune_lag_mask_symm_only_removes_unpaired_delays():
+    """symm_only keeps only the delays with a counterpart of opposite sign: up to version 1.1, negative delays
+    without a positive counterpart were kept"""
+    res = CMod.tune_lag_mask(np.ones(8, dtype=bool), 5, symm_only=True, consec_only=False)
+    np.testing.assert_array_equal(np.flatnonzero(res), [3, 4, 6, 7])
+    res = CMod.tune_lag_mask(np.ones(8, dtype=bool), 2, symm_only=True, consec_only=False)
+    np.testing.assert_array_equal(np.flatnonzero(res), [0, 1, 3, 4])
+
+
+@pytest.mark.parametrize('options', [dict(consec_only=False), dict(), dict(max_holes=2), dict(mask_opening=3, signed_lags=True)])
+def test_tune_lag_mask_symm_only_more_negative_delays(rng, options):
+    """symm_only with more negative than positive delays, as the reference"""
+    try_mask = rng.random((15, 50)) < 0.8
+    res = CMod.tune_lag_mask(try_mask, 11, symm_only=True, **options)
+    for t in range(try_mask.shape[1]):
+        np.testing.assert_array_equal(res[:, t], _ref_tune_lag_mask(try_mask[:, t], 11, symm_only=True, **options))
+    assert not np.any(res[:8])
 
 
 def test_tune_lag_mask_opening_uses_narrower_opening():
@@ -763,6 +898,132 @@ def test_rate_timetrace_pixel_and_global_parameters(rng, glob):
                                conservative_cutoff=0.2, full_output=True)
     np.testing.assert_allclose(res_dr['params']['d0'], res['params']['d0'])
     assert np.nanmedian(np.abs(res_dr['rate'] / res['rate'] - 1)) < 0.02
+
+
+def test_rate_timetrace_initial_d0_below_data():
+    """d0 fitted from an initial value below the correlations: the rates do not stay at 0, where the models are flat
+    (inverted with that value, the correlations give no positive rate to start from)"""
+    lags = np.arange(1, 11)
+    corr = CMod.corr_from_rate(np.full(40, 0.1), lags, corr_model='strexp', params={'d0': 0.8})
+    res = CMod.rate_timetrace(corr, lags, corr_model='strexp', params={'d0': {'mode': 'free', 'value': 0.25, 'bounds': [0, 1]}},
+                              fit_corr=True, full_output=True)
+    np.testing.assert_allclose(res['rate'], 0.1, rtol=1e-6)
+    np.testing.assert_allclose(res['params']['d0'], 0.8, rtol=1e-6)
+    res = CMod.fit_rate_corr(np.arange(1.0, 10.0), corr[:9, 0], 'strexp', params={'d0': {'mode': 'free', 'value': 0.25}})
+    assert res['rate'] == pytest.approx(0.1, rel=1e-6) and res['params']['d0'] == pytest.approx(0.8, rel=1e-6)
+    # joint fits of 'pixel' d0, also for a flow (the 'parabolic' model is flat at rest)
+    res = CMod.rate_timetrace(corr, lags, corr_model='strexp', params={'d0': {'mode': 'pixel', 'value': 0.25}}, consec_only=False,
+                              full_output=True)
+    assert res['params']['d0'] == pytest.approx(0.8, rel=1e-6)
+    corr = CMod.corr_from_rate(np.full(40, 0.3), lags, corr_model='parabolic', params={'d0': 0.8})
+    res = CMod.rate_timetrace(corr, lags, corr_model='parabolic', params={'d0': {'mode': 'pixel', 'value': 0.3}}, consec_only=False,
+                              conservative_cutoff=0.2, full_output=True)
+    assert res['params']['d0'] == pytest.approx(0.8, rel=1e-6)
+    np.testing.assert_allclose(res['rate'], 0.3, rtol=1e-6)
+
+
+@pytest.mark.parametrize('corr_model, rate', [('parabolic', 0.25), ('affine', 0.2)])
+def test_rate_timetrace_pixel_parameter_with_sample_at_rest(corr_model, rate):
+    """'pixel' d0 of a sample at rest for one third of the time: the joint fit reaches the minimum of the cost (the rates
+    at rest, where the model is flat, can stop it)"""
+    rng = np.random.default_rng(0)
+    n_t, lags = 60, np.arange(1, 11)
+    rates = np.where(np.arange(n_t) < 20, 0.0, rate)
+    corr = CMod.corr_from_rate(rates, lags, corr_model=corr_model, params={'d0': 0.9}) + rng.normal(0, 0.005, (len(lags), n_t))
+    res = CMod.rate_timetrace(corr, lags, corr_model=corr_model, params={'d0': {'mode': 'pixel', 'value': 0.95}}, method='lstsq',
+                              fit_corr=True, full_output=True)
+    # restarted from the result, scipy's least_squares (same data, without zero delay) does not move
+    mask = res['mask'].copy()
+    mask[np.asarray(res['lags']) == 0] = False
+    signed = CMod.signed_timetrace(corr, lags)[0]
+    model = CMod.CorrModel(corr_model)
+
+    def _resid(p):
+        return np.where(mask, model(p[:-1] * res['delays'], d0=p[-1]) - signed, 0.0).ravel()
+    p0 = np.append(res['rate'], res['params']['d0'])
+    ref = optimize.least_squares(_resid, p0, xtol=1e-15, ftol=1e-15, gtol=1e-15)
+    assert res['params']['d0'] == pytest.approx(ref.x[-1], abs=1e-6)
+    assert np.sum(_resid(p0) ** 2) == pytest.approx(2 * ref.cost, rel=1e-9)
+    assert res['params']['d0'] == pytest.approx(0.9, abs=0.01)
+
+
+@pytest.mark.parametrize('method', ['lstsq', 'linfit'])
+def test_rate_timetrace_free_d0_signed_lags(method):
+    """'free' d0 with signed_lags: the artificial correlation at zero delay (the initial value of d0) is not fitted
+    (it would bias d0 and the rate)"""
+    lags = np.arange(1, 16)
+    corr = CMod.corr_from_rate(np.full(80, 0.1), lags, corr_model='strexp', params={'d0': 0.8})
+    res = CMod.rate_timetrace(corr, lags, corr_model='strexp', params={'d0': {'mode': 'free', 'bounds': [0.1, 1.5]}}, fit_corr=True,
+                              signed_lags=True, method=method, conservative_cutoff=0.1, full_output=True)
+    assert not np.any(res['mask'][np.asarray(res['lags']) == 0])
+    # times with delays of both signs (with positive delays only, d0 and offset are degenerate for 'linfit' and beta=1)
+    np.testing.assert_allclose(res['params']['d0'][15:60], 0.8, rtol=1e-6)
+    np.testing.assert_allclose(res['rate'][15:60], 0.1, rtol=1e-6)
+
+
+@pytest.mark.parametrize('fit_corr', [True, False])
+def test_rate_timetrace_zero_delay_has_estimated_d0(fit_corr):
+    """With signed_lags, the artificial correlation at zero delay is the estimated 'pixel' d0, not its initial value"""
+    lags = np.arange(1, 16)
+    corr = CMod.corr_from_rate(np.full(80, 0.1), lags, corr_model='strexp', params={'d0': 0.8})
+    res = CMod.rate_timetrace(corr, lags, corr_model='strexp', params={'d0': {'mode': 'pixel', 'value': 0.5}}, fit_corr=fit_corr,
+                              signed_lags=True, method='linfit', conservative_cutoff=0.1, full_output=True)
+    assert res['params']['d0'] == pytest.approx(0.8, rel=1e-6)
+    np.testing.assert_allclose(res['rate'][:60], 0.1, rtol=1e-5)
+    np.testing.assert_allclose(res['offset'][:60], 0.0, atol=1e-6)
+
+
+def test_rate_timetrace_free_d0_too_few_delays():
+    """'free' d0, and one delay (of each sign) above the cutoff: no fit (the artificial correlation at zero delay, the initial
+    value of d0, is not a measurement)"""
+    lags = np.arange(1, 11)
+    corr = CMod.corr_from_rate(np.full(40, 1.2), lags, corr_model='strexp', params={'d0': 0.8})
+    res = CMod.rate_timetrace(corr, lags, corr_model='strexp', params={'d0': {'mode': 'free', 'bounds': [0.1, 1.5]}}, fit_corr=True,
+                              full_output=True)
+    assert np.all(np.isnan(res['rate'])) and np.all(np.isnan(res['params']['d0']))
+    # d0 fixed: the artificial correlation is d0, and the rate is that of the delay
+    res = CMod.rate_timetrace(corr, lags, corr_model='strexp', params={'d0': 0.8}, fit_corr=True, full_output=True)
+    np.testing.assert_allclose(res['rate'], 1.2, rtol=1e-6)
+
+
+def test_rate_timetrace_lag_mask_does_not_depend_on_initial_d0():
+    """The delays fitted do not depend on the initial value of 'pixel' d0 (the artificial correlation at zero delay, that
+    value, is not compared with the cutoffs)"""
+    lags = np.arange(1, 11)
+    corr = CMod.corr_from_rate(np.full(40, 0.1), lags, corr_model='strexp', params={'d0': 0.8})
+    ref = CMod.rate_timetrace(corr, lags, corr_model='strexp', params={'d0': 0.8}, full_output=True)
+    for value in [1.0, 0.25]:
+        res = CMod.rate_timetrace(corr, lags, corr_model='strexp', params={'d0': {'mode': 'pixel', 'value': value}}, full_output=True)
+        np.testing.assert_array_equal(res['mask'], ref['mask'])
+        assert res['params']['d0'] == pytest.approx(0.8, rel=1e-6)
+
+
+@pytest.mark.parametrize('fit_corr, method', [(False, 'lstsq'), (False, 'linfit'), (True, 'lstsq')])
+def test_rate_timetrace_errors_without_artificial_point(rng, fit_corr, method):
+    """The artificial correlation at zero delay is not counted in the degrees of freedom of the errors (up to version 1.1,
+    'linfit' counted it)"""
+    lags = np.arange(1, 5)
+    corr = CMod.corr_from_rate(np.full(40, 0.1), lags, corr_model='strexp') + rng.normal(0, 0.01, (len(lags), 40))
+    res = CMod.rate_timetrace(corr, lags, corr_model='strexp', fit_corr=fit_corr, method=method, signed_lags=True, symm_only=True,
+                              full_output=True)
+    signed = CMod.signed_timetrace(corr, lags)[0]
+    sign = np.where(np.asarray(res['lag_flip']), -1.0, 1.0)
+    zero = np.asarray(res['lags']) == 0
+    model = CMod.CorrModel('strexp')
+    for t in [10, 20, 30]:
+        assert np.all(res['mask'][zero, t])
+        m = res['mask'][:, t] & ~zero      # measurements
+        x = sign[m] * res['delays'][m, t]
+        if fit_corr:
+            expected = CMod.fit_rate_corr(np.abs(x), signed[m, t], 'strexp')['rate_err']
+        elif method == 'lstsq':
+            expected = CMod.fit_rate_displ(x, sign[m] * model.Invert(signed[m, t]), method='lstsq')['rate_err']
+        else:
+            # the zero delay (displacement 0) is fitted with the measurements, but it is not a degree of freedom
+            n = np.count_nonzero(m) + 1
+            ref = CMod.fit_rate_displ(np.append(x, 0.0), np.append(sign[m] * model.Invert(signed[m, t]), 0.0), method='linfit')
+            expected = ref['rate_err'] * np.sqrt((n - 2) / (n - 3))
+        assert res['rate_err'][t] == pytest.approx(expected, rel=1e-6)
 
 
 # ---------------------------------------------------------------- All times at once: regularized fits

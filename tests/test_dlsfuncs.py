@@ -18,6 +18,25 @@ def _write_alv(path, tau, corr0, corr1):
     path.write_text('\n'.join(lines) + '\n', encoding='latin-1')
 
 
+def test_read_file_rows(tmp_path):
+    """Regression: read_file() appended the last row of the correlations again for every line without tabs (the blank
+    line and the header of the count rates), and the last row of the count rates for every line until the next
+    header, or up to max_count rows at the end of the file"""
+    lines = ['ALV-7004 header line {0}'.format(i) for i in range(15)]
+    lines += ['Angle [°]       :  90.0', 'Wavelength [nm]  :  632.8', 'Refractive Index :  1.332', '"Correlation"']
+    lines += ['{0:.5e}\t{1:.5e}\t{2:.5e}'.format(t, 0.5, 0.4) for t in [1e-3, 2e-3, 4e-3]]
+    lines += ['', '"Count Rate"']
+    lines += ['{0:.3f}\t{1:.3f}\t{2:.3f}'.format(t, 100.0 + t, 101.0) for t in range(4)]
+    lines += ['', 'Monitor Diode\t 700871.20']
+    (tmp_path / 'real_layout.ASC').write_bytes(('\r\n'.join(lines) + '\r\n').encode('latin-1'))
+    res = DLSfuncs.read_file(str(tmp_path / 'real_layout.ASC'))
+    np.testing.assert_allclose(res['corr'][:, 0], [1e-3, 2e-3, 4e-3])
+    np.testing.assert_allclose(res['count'][:, 1], [100.0, 101.0, 102.0, 103.0])
+    # count rates up to the end of the file
+    (tmp_path / 'end_of_file.ASC').write_bytes(('\n'.join(lines[:-2]) + '\n').encode('latin-1'))
+    assert DLSfuncs.read_file(str(tmp_path / 'end_of_file.ASC'))['count'].shape == (4, 3)
+
+
 def test_merge_results_skips_file_with_wrong_length(tmp_path, caplog):
     """Regression: the warning for a corrupted file called get_fpath() without the folder,
     so merge_results() crashed with TypeError instead of skipping the file."""

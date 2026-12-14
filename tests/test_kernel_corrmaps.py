@@ -7,7 +7,6 @@ import pytest
 
 from DSH import Kernel as K
 from DSH import CorrMaps as CM
-from DSH import MIfile as MI
 from DSH import RateMaps as RM
 from DSH import CorrModels as CMod
 
@@ -81,6 +80,26 @@ def test_separable_convolution(ker_type, shape, padding):
     assert res.shape == expected.shape
     np.testing.assert_allclose(res, expected, rtol=1e-12, atol=1e-14, equal_nan=True)
     np.testing.assert_array_equal(np.isnan(res), np.isnan(expected))
+
+
+@pytest.mark.parametrize('shape', [(7, 7), (4, 6)])
+def test_valid_convolution_of_small_images(shape):
+    """Regression: without padding, Kernel.Convolve() of an image smaller than the kernel returned an empty array
+    (separable kernels), where convolve2d raises ValueError (or swaps image and kernel). Now: ValueError.
+    An image as large as the kernel gives one value; with padding, images can be smaller than the kernel"""
+    from scipy import signal
+    ker = K.Kernel()
+    ker.Initialize(shape, 'Gauss', {'sigma': (2.0, 1.5)}, padding=False)
+    rng = np.random.default_rng(2)
+    for img_shape in [(shape[0] - 1, shape[1] - 1), (shape[0] - 1, shape[1] + 3), (shape[0] + 3, shape[1] - 1)]:
+        with pytest.raises(ValueError, match='smaller than the kernel'):
+            ker.Convolve(rng.random(img_shape))
+    img = rng.random(shape)
+    np.testing.assert_allclose(ker.Convolve(img), signal.convolve2d(img, ker.ToMatrix(), mode='valid'), rtol=1e-12)
+    ker.SetPadding(True)
+    small = rng.random((shape[0] - 1, shape[1] - 2))
+    np.testing.assert_allclose(ker.Convolve(small), signal.convolve2d(small, ker.ToMatrix(), mode='same', **ker.convolve_kwargs),
+                               rtol=1e-12, atol=1e-14)
 
 
 # ---------------------------------------------------------------- CorrMaps
@@ -175,6 +194,72 @@ def test_corrmaps_trim_end_nans(tmp_path, write_mifile, speckle_stack):
     maps = cm.Compute(return_maps=True, trim_endNaNs=True)
     assert maps[1].shape[0] == 3 and maps[2].shape[0] == 1
     assert np.all(np.isfinite(maps[1])) and np.all(np.isfinite(maps[2]))
+
+
+def test_corrmaps_trim_end_nans_with_image_step(tmp_path, write_mifile, speckle_stack):
+    """Regression: with trim_endNaNs, the number of frames saved was the number of images of imgRange minus the lag
+    (minus save_tRange[0]), mixing frames and images: with one frame every 2 images, valid frames were dropped, and
+    with save_tRange NaN frames were kept. Now the frames whose image t+tau exists are saved, and only them"""
+    mi = write_mifile(speckle_stack(n_img=17, shape=(16, 16)).astype(np.float32))
+    kw = dict(lagList=[1, 3, 7], convKernel=gauss_kernel((5, 5), (1.5, 1.5), padding=True), imgRange=[1, 16, 2])
+    full = CM.CorrMaps(mi, str(tmp_path / 'full'), **kw).Compute(return_maps=True)
+    # images 1, 3, ..., 15 (8 frames) of 17: the images t+tau (up to 16) exist for 8, 7 and 5 frames
+    trimmed = CM.CorrMaps(mi, str(tmp_path / 'trim'), **kw).Compute(return_maps=True, trim_endNaNs=True)
+    assert [m.shape[0] for m in trimmed[1:]] == [8, 7, 5]
+    for cur, ref in zip(trimmed[1:], full[1:]):
+        np.testing.assert_array_equal(cur, ref[:len(cur)])
+        assert np.all(np.isfinite(cur)) and np.all(np.isnan(ref[len(cur):]))
+    # frames 1, 3, 5, 7: images 3, 7, 11, 15
+    part = CM.CorrMaps(mi, str(tmp_path / 'part'), **kw).Compute(return_maps=True, trim_endNaNs=True, save_tRange=[1, 8, 2])
+    assert [m.shape[0] for m in part[1:]] == [4, 3, 2]
+    for cur, ref in zip(part[1:], full[1:]):
+        np.testing.assert_array_equal(cur, ref[1:8:2][:len(cur)])
+        assert np.all(np.isfinite(cur))
+
+
+def test_corrmaps_save_trange_beyond_the_images(tmp_path, write_mifile, speckle_stack):
+    """Regression: a save_tRange ending beyond the images of imgRange raised IndexError, after writing the first
+    files (and the list given was modified). Now it stops at the last image of imgRange"""
+    mi = write_mifile(speckle_stack(n_img=9, shape=(16, 16)).astype(np.float32))
+    kw = dict(lagList=[1, 2], convKernel=gauss_kernel((5, 5), (1.5, 1.5), padding=True), imgRange=[1, 9, 2])
+    full = CM.CorrMaps(mi, str(tmp_path / 'full'), **kw).Compute(return_maps=True)
+    save_t_range = [1, 10, 2]
+    maps = CM.CorrMaps(mi, str(tmp_path / 'part'), **kw).Compute(return_maps=True, save_tRange=save_t_range)
+    assert save_t_range == [1, 10, 2]
+    for cur, ref in zip(maps[1:], full[1:]):
+        np.testing.assert_array_equal(cur, ref[[1, 3]])
+
+
+def test_corrmaps_lag_zero_is_ignored(tmp_path, write_mifile, speckle_stack):
+    """Regression: lag 0 in lagList wrote its correlation maps (1 everywhere) in CorrMap_d0.dat, in place of the
+    contrast (version 1.1 wrote them in CorrMap_d0000.dat), also with save_autocorr=False. Now lag 0 is removed,
+    with a warning"""
+    mi = write_mifile(speckle_stack(n_img=4, shape=(20, 24)).astype(np.float32))
+    ref = CM.CorrMaps(mi, str(tmp_path / 'ref'), [1, 2], gauss_kernel(padding=True)).Compute(return_maps=True)
+    lags = [0, 1, 2]
+    with pytest.warns(UserWarning, match='lag 0'):
+        cm = CM.CorrMaps(mi, str(tmp_path / 'c'), lags, gauss_kernel(padding=True))
+    assert cm.lagList == [1, 2] and lags == [0, 1, 2]
+    maps = cm.Compute(return_maps=True)
+    assert len(maps) == 3
+    for cur, exp in zip(maps, ref):
+        np.testing.assert_array_equal(cur, exp)
+    d0 = np.fromfile(os.path.join(cm.outFolder, 'CorrMap_d0.dat'), dtype=np.float32).reshape(ref[0].shape)
+    np.testing.assert_array_equal(d0, ref[0])
+    with pytest.warns(UserWarning, match='lag 0'):
+        cm = CM.CorrMaps(mi, str(tmp_path / 'no_d0'), lags, gauss_kernel(padding=True))
+    cm.Compute(save_autocorr=False)
+    assert sorted(f for f in os.listdir(cm.outFolder) if f.endswith('.dat')) == ['CorrMap_d0001.dat', 'CorrMap_d0002.dat']
+
+
+def test_corrmaps_compute_messages(tmp_path, write_mifile, speckle_stack, capsys):
+    """Compute(silent=False) prints its steps. Regression: it also printed a debug line ('New function (updated
+    04/12/26)') and the range after a doubled colon ('input range::')"""
+    mi = write_mifile(speckle_stack(n_img=3, shape=(16, 16)).astype(np.float32))
+    CM.CorrMaps(mi, str(tmp_path / 'c'), [1], gauss_kernel(padding=True)).Compute(silent=False)
+    out = capsys.readouterr().out
+    assert 'on whole input range: [0, 3, 1]' in out and 'STEP 3' in out
+    assert 'New function' not in out and '::' not in out
 
 
 def test_corr_values_default_not_flipped(cmap_result):
@@ -380,6 +465,102 @@ def test_coarsegrained_reload_and_compute(tmp_path, write_mifile, speckle_stack)
     with pytest.raises(ValueError, match='save_tRange'):
         cg.Compute(save_tRange=[0, 2])
     cg.CloseMaps()
+
+
+def test_coarsegrain_twice(tmp_path, write_mifile, speckle_stack):
+    """Regression: maps coarse-grained twice had the pixel size of the images times the bin_x of the last step only,
+    frame centers that ignored the bins in time of the first step, and Compute() coarse-grained the maps computed from
+    the images with the bins of the last step only (different maps, with the same shape). Now the configuration also
+    records the coarse-graining of the source maps: twice is the same as once, with the products of the bins.
+    Compute() does all the steps again, without the maps of the intermediate steps"""
+    data = speckle_stack(n_img=13, shape=(26, 30)).astype(np.float32)
+    data[1::2] = 0.7 * data[:12:2] + 0.3 * data[1::2]
+    mi = write_mifile(data, px_size=0.5)
+    cm = CM.CorrMaps(mi, str(tmp_path / 'cmaps'), lagList=[1, 2, 3, 4], convKernel=gauss_kernel((5, 5), (1.5, 1.5), padding=True),
+                     imgRange=[0, 8, 1])
+    cm.Compute()
+    once = cm.CoarseGrain(str(tmp_path / 'once'), bin_x=4, bin_y=6, bin_t=4, n_threads=1)
+    first = cm.CoarseGrain(str(tmp_path / 'first'), bin_x=2, bin_y=3, bin_t=2, n_threads=1)
+    cm.CloseMaps()
+    out = str(tmp_path / 'twice')
+    twice = first.CoarseGrain(out, bin_x=2, bin_y=2, bin_t=2, n_threads=1)
+    first.CloseMaps()
+    assert twice.outMetaData['px_size'] == once.outMetaData['px_size'] == 2.0
+    assert CM._coarsegrain_bins(twice.coarseGrain) == (6, 4)
+    assert twice.outMetaData['fps'] == once.outMetaData['fps']
+    assert twice.imgRange == once.imgRange == [0, 8, 4] and twice.outputShape == once.outputShape == [2, 4, 7]
+    np.testing.assert_allclose(twice.coarseGrain['frame_centers'], once.coarseGrain['frame_centers'])
+    np.testing.assert_allclose(twice.coarseGrain['frame_centers'], [1.5, 5.5])
+    expected = [np.asarray(m) for m in once.ReadAllCorrMaps()]
+    once.CloseMaps()
+    for exp, cur in zip(expected, twice.ReadAllCorrMaps()):
+        np.testing.assert_allclose(cur, exp, rtol=1e-5, atol=1e-6)
+    twice.CloseMaps()
+    reloaded = CM.LoadFromConfig(os.path.join(out, 'CorrMapsConfig.ini'))
+    assert reloaded.coarseGrain == twice.coarseGrain and reloaded.outMetaData['px_size'] == 2.0
+    # Compute() from the images only: the maps of the first steps are removed
+    for folder in [cm.outFolder, first.outFolder, out]:
+        for fname in os.listdir(folder):
+            if fname.startswith('CorrMap_d'):
+                os.remove(os.path.join(folder, fname))
+    maps = twice.Compute(return_maps=True)
+    assert len(maps) == len(expected)
+    for exp, cur in zip(expected, maps):
+        np.testing.assert_allclose(cur, exp, rtol=1e-5, atol=1e-6)
+    twice.CloseMaps()
+    assert not [f for f in os.listdir(out) if f.startswith('src_tmp_')]
+    assert CM.LoadFromConfig(os.path.join(out, 'CorrMapsConfig.ini')).coarseGrain == twice.coarseGrain
+
+
+def test_coarsegrained_compute_uses_the_lags_coarse_grained(tmp_path, write_mifile, speckle_stack):
+    """Regression: Compute() of coarse-grained maps computed the lags of the CorrMaps object that was coarse-grained
+    (source_lags), not those of the files that were coarse-grained (source_lags_used). Here the folder has maps of
+    lags 1 to 4 and the CorrMaps object only lists 1 and 2: with bin_tau=2, lags 1-2 and 3-4 give lags 2 and 4"""
+    mi = write_mifile(speckle_stack(n_img=10, shape=(16, 18)).astype(np.float32))
+    folder = str(tmp_path / 'cmaps')
+    kernel = gauss_kernel((5, 5), (1.5, 1.5), padding=True)
+    CM.CorrMaps(mi, folder, [1, 2, 3, 4], kernel, imgRange=[0, 6, 1]).Compute()
+    cm = CM.CorrMaps(mi, folder, [1, 2], kernel, imgRange=[0, 6, 1])
+    out = str(tmp_path / 'cg')
+    cg = cm.CoarseGrain(out, bin_x=2, bin_tau=2, n_threads=1)
+    cm.CloseMaps()
+    assert cg.lagList == [2, 4]
+    assert cg.coarseGrain['source_lags'] == [1, 2] and cg.coarseGrain['source_lags_used'] == [1, 2, 3, 4]
+    expected = [np.asarray(m) for m in cg.ReadAllCorrMaps()]
+    cg.CloseMaps()
+    for fname in os.listdir(out):
+        if fname.startswith('CorrMap_d'):
+            os.remove(os.path.join(out, fname))
+    maps = cg.Compute(return_maps=True)
+    assert sorted(f for f in os.listdir(out) if f.endswith('.dat')) == ['CorrMap_d0.dat', 'CorrMap_d0002.dat', 'CorrMap_d0004.dat']
+    for exp, cur in zip(expected, maps):
+        np.testing.assert_allclose(cur, exp, rtol=1e-5)
+    cg.CloseMaps()
+    assert CM.LoadFromConfig(os.path.join(out, 'CorrMapsConfig.ini')).coarseGrain == cg.coarseGrain
+
+
+def test_coarsegrained_compute_errors(tmp_path, write_mifile, speckle_stack, monkeypatch):
+    """Regression: Compute(trim_endNaNs=True) of coarse-grained maps failed (OSError) after computing the source maps:
+    trimmed maps are shorter than their metadata. Now it raises ValueError, as save_tRange. Also, on Windows, an error
+    while coarse-graining the source maps was replaced by a PermissionError (the temporary folder could not be removed,
+    since the source maps were still open), and the folder of the source maps was left in the output folder"""
+    from DSH import MIstack as MIs
+    mi = write_mifile(speckle_stack(n_img=6, shape=(16, 16)).astype(np.float32))
+    cm = CM.CorrMaps(mi, str(tmp_path / 'cmaps'), [1, 2], gauss_kernel((5, 5), (1.5, 1.5), padding=True))
+    cm.Compute()
+    out = str(tmp_path / 'cg')
+    cg = cm.CoarseGrain(out, bin_x=2, n_threads=1)
+    cm.CloseMaps()
+    with pytest.raises(ValueError, match='trim_endNaNs'):
+        cg.Compute(trim_endNaNs=True)
+
+    def failing_coarse_grain(*args, **kwargs):
+        raise RuntimeError('coarse-graining failed')
+    monkeypatch.setattr(MIs.MIstack, 'CoarseGrain', failing_coarse_grain)
+    with pytest.raises(RuntimeError, match='coarse-graining failed'):
+        cg.Compute()
+    assert not [f for f in os.listdir(out) if f.startswith('src_tmp_') or f.startswith('cg_tmp_')]
+    assert 'failed' in _read_log(out)
 
 
 @pytest.mark.filterwarnings('ignore:Lag times')

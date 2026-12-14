@@ -177,6 +177,25 @@ def test_stack_from_merged_file_exports_as_a_folder_stack(tmp_path, rng):
     stack.CloseAll()
 
 
+def test_export_does_not_copy_source_filename(tmp_path, rng):
+    """Metadata exported from a stack have no 'filename' of the source (up to version 1.1, they had it, and
+    MIfile(None, metadata) read the source file), also when merged; metadata given explicitly are kept"""
+    data = rng.random((2, 3, 4, 5)).astype(np.float32)
+    src_meta = str(tmp_path / 'src_metadata.ini')
+    fnames = MIs.Export(str(tmp_path / 'src'), src_meta, data=data, idx_list=[1, 2],
+                        metadata={'filename': str(tmp_path / 'src' / 'any.dat')})
+    stack = MIs.MIstack(fnames, src_meta, Load=True)
+    assert stack.MetaData.HasOption('MIfile', 'filename')
+    for merge, out in [(False, str(tmp_path / 'exp')), (True, str(tmp_path / 'exp.dat'))]:
+        out_meta = str(tmp_path / 'exp_metadata_{0}.ini'.format(int(merge)))
+        MIs.Export(out, out_meta, stack=stack, merge=merge)
+        assert not cf.LoadMetadata(out_meta, 'MIfile').HasOption('MIfile', 'filename')
+    out_meta = str(tmp_path / 'exp_metadata_given.ini')
+    MIs.Export(str(tmp_path / 'exp2'), out_meta, stack=stack, metadata={'filename': 'given.dat'})
+    assert cf.LoadMetadata(out_meta, 'MIfile').Get('MIfile', 'filename') == 'given.dat'
+    stack.CloseAll()
+
+
 def test_load_merged_file_with_header_and_gaps(tmp_path, rng, caplog):
     data = rng.random((2, 3, 4, 5)).astype(np.float32)
     hdr, gap = 16, 8
@@ -329,4 +348,94 @@ def test_get_timetrace_stack_of_one_mifile(tmp_path, rng):
     assert tvalues == [1, 3, 5]
     assert idx_list == [4]
     np.testing.assert_array_equal(res, data[0, 1:6:2, 2, 3])
+    stack.CloseAll()
+
+
+# ---------------------------------------------------------------- regressions: image ranges, closed files, errors
+
+def test_out_of_range_images_of_merged_stack_raise(tmp_path, rng):
+    """Regression: the MIfiles of a stack saved in a merged file read the images of the next (or previous) MIfiles
+    for image indexes out of their range: GetImage(), Read() and GetValues() with masks returned wrong data"""
+    data = rng.random((3, 3, 4, 5)).astype(np.float32)
+    merged = str(tmp_path / 'merged.dat')
+    MIs.Export(merged, str(tmp_path / 'merged_metadata.ini'), data=data, idx_list=[1, 2, 3], merge=True)
+    stack = MIs.MIstack(merged, Load=True)
+    mask = np.ones((4, 5))
+    for read in [lambda: stack.MIfiles[0].GetImage(3), lambda: stack.MIfiles[1].GetImage(-4),
+                 lambda: stack.MIfiles[0].Read(zRange=[0, 5]), lambda: stack.GetImage(3, MI_idx=0),
+                 lambda: stack.GetImage(3, MI_idx=0, cropROI=[1, 1, 2, 2]),
+                 lambda: stack.GetValues([mask], [3], [1]), lambda: stack.GetValues([mask], [-1], [2]),
+                 lambda: stack.GetValues([0, 0], [3], [1]), lambda: stack.GetTimetrace([0, 0], zRange=[0, 4])]:
+        with pytest.raises(IOError, match='out of range'):
+            read()
+    np.testing.assert_array_equal(stack.GetImage(-1, MI_idx=1), data[1, -1])
+    np.testing.assert_allclose(stack.GetValues([mask], [2], [3]), data[2, 2].mean(dtype=np.float64), rtol=1e-12)
+    stack.CloseAll()
+
+
+def test_get_values_with_files_not_open(tmp_path, rng):
+    """Regression: with OpenFiles=False, GetValues() with masks, or with consecutive pixels beyond the end of an image,
+    failed (AttributeError: 'NoneType' object has no attribute 'seek'). The files are closed again afterwards"""
+    data = rng.random((2, 3, 4, 5)).astype(np.float32)
+    merged = str(tmp_path / 'merged.dat')
+    MIs.Export(merged, str(tmp_path / 'merged_metadata.ini'), data=data, idx_list=[1, 2], merge=True)
+    stack = MIs.MIstack(merged, Load=True, OpenFiles=False)
+    res = stack.GetValues([[3, 3]], [1], [2], do_squeeze=False, readConsecutive=4)
+    np.testing.assert_array_equal(res[:, 0, 0], np.concatenate([data[1, 1, 3, 3:], data[1, 2, 0, :2]]))
+    masks = np.zeros((2, 4, 5))
+    masks[0, :2] = 1
+    masks[1, 1:, 2:] = 1
+    res = stack.GetValues(list(masks), [0, 2], [1, 2], do_squeeze=False)
+    exp = [[[np.mean(data[l, t] * m) / np.mean(m) for t in [0, 2]] for l in range(2)] for m in masks]
+    np.testing.assert_allclose(res, exp, rtol=1e-12)
+    assert not [m for m in stack.MIfiles if m.IsOpenReading()]
+    stack.CloseAll()
+
+
+def test_get_values_error_releases_the_file(tmp_path, rng):
+    """Regression (Windows): GetValues() on a file shorter than its metadata say raised IOError, but the traceback
+    of the error kept the file mapped in memory: it could not be deleted or overwritten"""
+    data = rng.random((2, 3, 4, 5)).astype(np.float32)
+    merged = str(tmp_path / 'merged.dat')
+    MIs.Export(merged, str(tmp_path / 'merged_metadata.ini'), data=data, idx_list=[1, 2], merge=True)
+    stack = MIs.MIstack(merged, Load=True, OpenFiles=False)
+    with open(merged, 'r+b') as f:
+        f.truncate(os.path.getsize(merged) - 4)
+    with pytest.raises(IOError, match='bytes') as err:
+        stack.GetValues([0, 0], [0], [2])
+    # the traceback of the error is alive: the file can be overwritten and deleted
+    with open(merged, 'wb') as f:
+        f.write(b'\x00')
+    os.remove(merged)
+    assert err.value is not None
+
+
+def test_default_mifiles_list_not_shared(tmp_path, rng):
+    """Regression: the default MIfiles=[] was one list shared by all stacks: the MIfiles loaded by LoadFiles()
+    in a stack created without MIfiles appeared in every stack created later without MIfiles"""
+    meta = {'shape': [2, 3, 4], 'px_format': 'f'}
+    fname = str(tmp_path / 'cI_d1.dat')
+    MI.MIfile(fname, meta).WriteData(rng.random((2, 3, 4)).astype(np.float32))
+    first = MIs.MIstack(MetaData=meta)
+    first.LoadMetadata(MetaDataSection='MIfile')
+    first.LoadFiles([fname])
+    assert first.Count() == 1
+    later = MIs.MIstack()
+    assert later.MIfiles == [] and later.MIfiles is not first.MIfiles
+    first.CloseAll()
+
+
+@pytest.mark.filterwarnings('ignore::DSH.SharedFunctions.IntegerOverflowWarning')
+def test_coarse_grain_integer_format_rounds_lag_averages(tmp_path):
+    """Regression: with an integer px_format, the averages on lagtimes (bin_tau > 1) were truncated"""
+    data = np.stack([np.full((2, 3, 4), 1, dtype=np.uint8), np.full((2, 3, 4), 2, dtype=np.uint8)])
+    merged = str(tmp_path / 'merged.dat')
+    MIs.Export(merged, str(tmp_path / 'merged_metadata.ini'), data=data, idx_list=[1, 2], merge=True,
+               metadata={'px_format': 'B'})
+    stack = MIs.MIstack(merged, Load=True)
+    cg = stack.CoarseGrain(bin_tau=2, out_path=str(tmp_path / 'cg'), px_format='B', n_threads=1)
+    res = cg.MIfiles[0].Read()
+    # average 1.5: rounded to 2 (it was truncated to 1)
+    assert res.dtype == np.uint8 and np.all(res == 2)
+    cg.CloseAll()
     stack.CloseAll()

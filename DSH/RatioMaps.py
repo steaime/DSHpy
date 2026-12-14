@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 # Configuration file written in the output folder, its sections, and the prefix of the ratio maps MIfiles
 CONFIG_FNAME = 'RatioMapsConfig.ini'
-PARAM_SECTION = 'ratiomap_parameters'
+PARAMS_SECTION = 'ratiomap_parameters'
 META_SECTION = 'ratiomap_metadata'
 MAP_PREFIX = 'RatioMap_d'
 # Configuration file of the correlation maps (in the folder of the correlation maps)
@@ -29,7 +29,7 @@ CORRMAPS_CONFIG_FNAME = 'CorrMapsConfig.ini'
 _KERNEL_KEYS = {'Gauss': ['sigma_xy', 'sigma_z', 'cutoff'], 'Flat': ['size_xy', 'size_z']}
 
 
-def _get_kw_from_config(conf=None, section=PARAM_SECTION):
+def _get_kw_from_config(conf=None, section=PARAMS_SECTION):
     """Initialization parameters of RatioMaps from a section of a DSH.Config object
 
     Parameters
@@ -87,15 +87,15 @@ def LoadFromConfig(config_file, outFolder=None):
     """
     config = cf.Config(config_file)
     if (outFolder is None):
-        outFolder = config.Get(PARAM_SECTION, 'out_folder')
+        outFolder = config.Get(PARAMS_SECTION, 'out_folder')
     corr_maps = []
     for key in ['cmaps_1_folder', 'cmaps_2_folder']:
-        folder = config.Get(PARAM_SECTION, key)
+        folder = config.Get(PARAMS_SECTION, key)
         if folder is None:
-            raise ValueError('RatioMaps.LoadFromConfig(): no {0} in section [{1}] of {2}'.format(key, PARAM_SECTION, config_file))
+            raise ValueError('RatioMaps.LoadFromConfig(): no {0} in section [{1}] of {2}'.format(key, PARAMS_SECTION, config_file))
         corr_maps.append(CM.LoadFromConfig(os.path.join(folder, CORRMAPS_CONFIG_FNAME), outFolder=folder))
-    res = RatioMaps(corr_maps[0], corr_maps[1], outFolder, **_get_kw_from_config(config, PARAM_SECTION))
-    res.lagList = config.Get(PARAM_SECTION, 'lags', None, int)
+    res = RatioMaps(corr_maps[0], corr_maps[1], outFolder, **_get_kw_from_config(config, PARAMS_SECTION))
+    res.lagList = config.Get(PARAMS_SECTION, 'lags', None, int)
     if config.HasSection(META_SECTION):
         res.outMetaData = config.ToDict(section=META_SECTION)
     return res
@@ -309,7 +309,7 @@ class _AffineInterpolator():
 
 def _source_region(rect, matrix, offset, shape, margin=0):
     """Smallest region of an image with given shape that contains the points matrix @ (y, x) + offset
-    for (y, x) in the rectangle rect, with their neighbours for linear interpolation and `margin` more pixels
+    for (y, x) in the rectangle rect, with their neighbors for linear interpolation and `margin` more pixels
 
     Parameters
     ----------
@@ -396,7 +396,10 @@ class RatioMaps():
       maps 1 onto those of maps 2 (default: identity). Maps 2 are evaluated at A r + b by linear interpolation,
       and are 1 outside of their images
     - n1(tau), n2(tau) are normalization factors: the mean of each set of maps over norm_range
-      (for maps 2: over the pixels A r + b, r in norm_range). They are 1 if norm_range is None
+      (for maps 2: over the pixels A r + b, r in norm_range). They are 1 if norm_range is None.
+      The maps are first averaged in time, pixel by pixel, over the frames of norm_range, then over its pixels
+      (for maps 2, the time averages are interpolated at the pixels A r + b). NaN values are excluded from both
+      averages: if some pixels have NaN values on some frames, the result is not the mean of all the valid values
     - q1, q2 are the scattering vectors (q_values = [q1, q2]) of the two sets of maps.
       If q_values is None, there is no prefactor and no division by (q2^2 - q1^2): R = ln(ratio).
     If log is False, R is the plain ratio [S c1 / n1] / [S c2 / n2] (q_values and prefactor are ignored).
@@ -549,7 +552,7 @@ class RatioMaps():
         dict of sections {section_name : dict of options}: [ratiomap_parameters] and, once the maps are computed,
         [ratiomap_metadata] (metadata of the MIfiles of the ratio maps)
         """
-        res = {PARAM_SECTION: {'out_folder': os.path.abspath(self.outFolder),
+        res = {PARAMS_SECTION: {'out_folder': os.path.abspath(self.outFolder),
                                'cmaps_1_folder': os.path.abspath(self.corr_maps_1.outFolder),
                                'cmaps_2_folder': os.path.abspath(self.corr_maps_2.outFolder),
                                'q_values': self.q_values,
@@ -626,7 +629,8 @@ class RatioMaps():
                 'matrix': matrix, 'offset': offset, 'interpolator': interpolator, 'chunk_frames': chunk_frames}
 
     def _norm_factors(self, mi_1, mi_2, geom):
-        """Normalization factors n1, n2 of the maps of one lag"""
+        """Normalization factors n1, n2 of the maps of one lag: averages over the pixels of norm_range of the time
+        averages over its frames, NaN values excluded (see RatioMaps)"""
         if self.norm_range is None:
             return 1.0, 1.0
         num_t = geom['num_t']
@@ -702,8 +706,18 @@ class RatioMaps():
 
     def _compute(self, log_step):
         logger.info('RatioMaps.Compute() started! Result will be saved in folder ' + str(self.outFolder))
-        stack_1 = self.corr_maps_1.GetCorrMaps(openMIfiles=True)
-        stack_2 = self.corr_maps_2.GetCorrMaps(openMIfiles=True)
+        # Stacks of correlation maps of this computation, whose files are closed at the end. The stacks kept by
+        # the CorrMaps objects (CorrMaps.GetCorrMaps()) are not used: their files must stay open for their owners
+        stack_1 = self.corr_maps_1._LoadCorrMaps(openMIfiles=False)
+        stack_2 = self.corr_maps_2._LoadCorrMaps(openMIfiles=False)
+        try:
+            self._compute_lags(stack_1, stack_2, log_step)
+        finally:
+            stack_1.CloseAll()
+            stack_2.CloseAll()
+
+    def _compute_lags(self, stack_1, stack_2, log_step):
+        """Ratio maps of all common lags of two stacks of correlation maps (see Compute())"""
         self.lagList = self._common_lags(stack_1.IdxList, stack_2.IdxList)
         if len(self.lagList) == 0:
             raise ValueError('No common lags (lag 0 excluded) in lag_range {0}: lags of maps 1: {1}, of maps 2: {2}'.format(
@@ -726,16 +740,17 @@ class RatioMaps():
             logger.info('Now working on lag {0} ({1}/{2})'.format(lag, lidx + 1, len(self.lagList)))
             mi_1 = stack_1.MIfiles[stack_1.IdxList.index(lag)]
             mi_2 = stack_2.MIfiles[stack_2.IdxList.index(lag)]
-            norm_1, norm_2 = self._norm_factors(mi_1, mi_2, geom)
-            logger.debug('Normalization factors: {0} (maps 1) and {1} (maps 2)'.format(norm_1, norm_2))
             fname = MAP_PREFIX + str(lag).zfill(4) + '.dat'
             out_mi = MI.MIfile(os.path.join(self.outFolder, fname), self.outMetaData)
             try:
+                norm_1, norm_2 = self._norm_factors(mi_1, mi_2, geom)
+                logger.debug('Normalization factors: {0} (maps 1) and {1} (maps 2)'.format(norm_1, norm_2))
                 for k0 in range(0, num_out, geom['chunk_frames']):
                     out_frames = geom['t_list'][k0:k0 + geom['chunk_frames']]
                     out_mi.WriteData(self._process_chunk(mi_1, mi_2, norm_1, norm_2, out_frames, geom), closeAfter=False)
             finally:
                 out_mi.Close()
+                # the maps of this lag are not needed anymore
                 mi_1.Close()
                 mi_2.Close()
             logger.info('Result saved to file ' + str(fname))

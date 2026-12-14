@@ -145,13 +145,22 @@ def test_style_method_errors():
     with pytest.raises(ValueError):
         p.SetAxes(tick_direction='up')
     with pytest.raises(ValueError):
-        p.SetColors(['notacolour'])
+        p.SetColors(['notacolor'])
     with pytest.raises(ValueError):
         p.SetColormap('no_such_colormap')
     with pytest.raises(ValueError):
         p.SetFigureSize(0, 3)
     with pytest.raises(ValueError):
         p.Curves([1, 2], [1, 2], style='dots')
+
+
+def test_get_style_returns_copies():
+    p = Plotter.Plotter('matplotlib')
+    default_size = list(matplotlib.rcParamsDefault['figure.figsize'])
+    style = p.GetStyle()
+    style['rcParams']['figure.figsize'][0] = 1.0
+    assert p.GetStyle()['rcParams']['figure.figsize'] == default_size
+    assert list(matplotlib.rcParamsDefault['figure.figsize']) == default_size
 
 
 def test_context_applies_style():
@@ -161,6 +170,20 @@ def test_context_applies_style():
         assert matplotlib.rcParams['font.size'] == 10
         assert matplotlib.rcParams['xtick.direction'] == 'in'
     _assert_rc_equal(before)
+
+
+def test_failed_method_leaves_no_figure():
+    p = Plotter.Plotter()
+    num_figures = len(plt.get_fignums())
+    with pytest.raises(ValueError):
+        p.Curves([1, 2, 3], [1, 2])
+    with pytest.raises(ValueError):
+        p.Curves([1, 2], [1, 2], style='dots')
+    assert len(plt.get_fignums()) == num_figures
+    fig, ax = p.Figure()
+    with pytest.raises(ValueError):
+        p.Curves([1, 2, 3], [1, 2], ax=ax)
+    assert plt.fignum_exists(fig.number)  # figures given with ax= are not closed
 
 
 # ---------------------------------------------------------------- generic methods
@@ -181,6 +204,17 @@ def test_figure(plotter):
     assert axes.shape == (2, 3)
 
 
+def test_figure_layout_keywords():
+    p = Plotter.Plotter()
+    fig, ax = p.Figure(tight_layout=True)
+    if hasattr(fig, 'get_layout_engine'):
+        assert type(fig.get_layout_engine()).__name__ == 'TightLayoutEngine'
+    else:
+        assert fig.get_tight_layout() and not fig.get_constrained_layout()
+    fig, ax = p.Figure(constrained_layout=False)
+    assert not fig.get_constrained_layout()
+
+
 def test_image(plotter):
     data = np.arange(12.0).reshape(3, 4)
     fig, ax = plotter.Image(data, extent=[0, 8, 6, 0], vmin=0, vmax=20, colorbar_label='I', xlabel='x', title='t')
@@ -191,6 +225,18 @@ def test_image(plotter):
     assert len(ax.child_axes) == 0
     with pytest.raises(ValueError):
         plotter.Image(np.zeros(5))
+
+
+def test_image_masked_and_auto_aspect(plotter):
+    data = np.ma.masked_greater(np.arange(16.0).reshape(4, 4), 10)
+    fig, ax = plotter.Image(data)
+    assert np.ma.count_masked(ax.images[0].get_array()) == 5 and ax.images[0].get_clim() == (0, 10)
+    # aspect 'auto': the image fills the axes, and the colorbar is next to them (it was as wide as the axes)
+    for shape, extent in [((200, 10), None), ((10, 10), [0, 10, 1000, 0])]:
+        fig, ax = plotter.Image(np.random.rand(*shape), extent=extent, aspect='auto')
+        fig.canvas.draw()
+        pos, cbar_pos = ax.get_position(), ax.child_axes[0].get_position()
+        assert cbar_pos.x0 >= pos.x1 and cbar_pos.x1 <= 1.0 and cbar_pos.width < 0.2 * pos.width
 
 
 def test_image_grid(plotter):
@@ -204,6 +250,16 @@ def test_image_grid(plotter):
     fig, axes = plotter.Figure(1, 2)
     fig2, axes2 = plotter.ImageGrid(images[:2], ax=axes)
     assert fig2 is fig and len(axes[1].images) == 1
+    # one image: also an array of Axes
+    fig, axes = plotter.ImageGrid(images[:1])
+    assert axes.shape == (1,) and isinstance(axes[0], matplotlib.axes.Axes)
+    # same scale: range of the finite values (inf in correlation and ratio maps), masks are kept
+    img_inf = np.ones((4, 4))
+    img_inf[0, 0] = np.inf
+    masked = np.ma.masked_greater(np.arange(16.0).reshape(4, 4), 12)
+    fig, axes = plotter.ImageGrid([img_inf, masked], same_scale=True)
+    assert axes[0].images[0].get_clim() == (0, 12) and axes[1].images[0].get_clim() == (0, 12)
+    assert np.ma.count_masked(axes[1].images[0].get_array()) == 3
 
 
 def test_curves(plotter):
@@ -238,6 +294,22 @@ def test_curves(plotter):
         plotter.Curves([[1, 2], [1, 2], [1, 2]], [[1, 2], [3, 4]])
     with pytest.raises(ValueError):
         plotter.Curves([1, 2], [1, 2], labels=['a', 'b'])
+
+
+def test_curves_keep_scale_of_given_axes(plotter):
+    fig, ax = plotter.Curves([1, 10, 100], [1, 2, 3], xscale='log')
+    plotter.Curves([1, 10, 100], [1.5, 2.5, 3.5], style='lines', ax=ax)
+    assert ax.get_xscale() == 'log' and ax.get_yscale() == 'linear'
+    plotter.Curves([1, 10, 100], [1, 2, 3], yscale='log', ax=ax)
+    assert ax.get_xscale() == 'log' and ax.get_yscale() == 'log'
+
+
+def test_curves_line2d_aliases(plotter):
+    for errors in [None, [0.1, 0.1, 0.1]]:
+        fig, ax = plotter.Curves([1, 2, 3], [1, 4, 9], errors=errors, style='both', ls='--', c='k', mfc='r', lw=2)
+        line = ax.lines[0]
+        assert line.get_linestyle() == '--' and line.get_color() == 'k' and line.get_markerfacecolor() == 'r'
+        assert line.get_linewidth() == 2
 
 
 # ---------------------------------------------------------------- MIfile, MIstack
@@ -331,11 +403,20 @@ def test_rate_fit(plotter):
     fit_line = axes[0].containers[0].lines[0]  # with error bars
     np.testing.assert_allclose(fit_line.get_xdata(), np.arange(40) * 0.5)
     np.testing.assert_allclose(fit_line.get_ydata(), res['rate'])
-    np.testing.assert_array_equal(axes[1].images[0].get_array(), res['mask'].astype(float))
+    mesh = axes[1].collections[0]
+    np.testing.assert_array_equal(np.asarray(mesh.get_array()).reshape(res['mask'].shape), res['mask'].astype(float))
     labels = [t.get_text() for t in axes[1].get_yticklabels()]
     assert labels[0] == '{0:+.3g}'.format(-8 * 0.5) and labels[-1] == '{0:+.3g}'.format(8 * 0.5)
     fig, axes = plotter.RateFit(res, times=np.arange(40) + 100.0, errors=False)
     assert not axes[0].containers and axes[0].lines[0].get_xdata()[0] == 100.0
+    # times not equally spaced: every sample time is in its column of the mask
+    times = np.cumsum(np.where(np.arange(40) < 20, 1.0, 4.0))
+    fig, axes = plotter.RateFit(res, times=times)
+    mesh = axes[1].collections[0]
+    # QuadMesh.get_coordinates() only exists since matplotlib 3.5
+    coords = mesh.get_coordinates() if hasattr(mesh, 'get_coordinates') else mesh._coordinates
+    x_edges = coords[0, :, 0]
+    assert len(x_edges) == 41 and np.all(x_edges[:-1] < times) and np.all(times < x_edges[1:])
     multi = CMod.rate_timetrace(np.stack([corr, corr]), lags, dt=0.5, corr_model='strexp', full_output=True)
     with pytest.raises(ValueError, match='one timetrace'):
         plotter.RateFit(multi)
@@ -396,6 +477,17 @@ def test_ratio_map(tmp_path, plotter):
     with pytest.raises(ValueError, match='available lags'):
         plotter.RatioMap(ratio, 2)
     ratio.CloseMaps()
+    # the correlation maps can still be shown after RatioMaps.Compute()
+    fig, ax = plotter.CorrMap(maps['c1'], 1, frame=1)
+    np.testing.assert_allclose(ax.images[0].get_array(), np.exp(-0.1), rtol=1e-6)
+    # the labels say what RatioMaps computes: c1/c2, ln(c1/c2)
+    for log, value, label in [(False, np.exp(0.3), r'$c_{I,1}/c_{I,2}$'), (True, 0.3, r'$\ln(c_{I,1}/c_{I,2})$')]:
+        ratio = RaM.RatioMaps(maps['c1'], maps['c2'], str(tmp_path / 'ratio_{0}'.format(log)), log=log)
+        ratio.Compute()
+        fig, ax = plotter.RatioMap(ratio, 1)
+        np.testing.assert_allclose(ax.images[0].get_array(), value, rtol=1e-4)
+        assert ax.child_axes[0].get_ylabel().startswith(label)
+        ratio.CloseMaps()
 
 
 # ---------------------------------------------------------------- ROIproc, SALS
@@ -439,6 +531,20 @@ def test_intensity_timetrace(sals_output, plotter):
     fig, ax = plotter.IntensityTimetrace(Iavg, rois=[1], labels=['outer'])
     np.testing.assert_allclose(ax.lines[0].get_ydata(), Iavg[:, 1])
     assert ax.get_xlabel() == 'image index'
+
+
+def test_read_iavg_coordinate_columns(tmp_path, plotter):
+    # Iavg.dat written by ROIproc before version 1.2 with 3 coordinate names: 2 coordinate columns only
+    data = np.array([[0, 1, 10, 11, 12], [2, 3, 20, 21, 22]], dtype=float)
+    np.savetxt(str(tmp_path / 'Iavg.dat'), data, delimiter='\t', header='x\ty\tw\tt0.000\tt0.500\tt1.000')
+    Iavg, times, coords, names = Plotter._ReadIavg(str(tmp_path))
+    np.testing.assert_array_equal(Iavg, data[:, 2:].T)
+    np.testing.assert_array_equal(times, [0, 0.5, 1.0])
+    np.testing.assert_array_equal(coords, data[:, :2])
+    assert names == ['x', 'y']
+    fig, ax = plotter.IntensityTimetrace(str(tmp_path))
+    assert len(ax.lines) == 2
+    np.testing.assert_array_equal(ax.lines[1].get_ydata(), [20, 21, 22])
 
 
 def test_corr_functions(sals_output, plotter):
@@ -530,6 +636,11 @@ def test_dls_figures(tmp_path, plotter):
     fig, axes = plotter.DLSDistribution(distr, res)
     assert len(axes[0].lines) == 2
     np.testing.assert_allclose(axes[1].lines[1].get_xdata(), DLSfuncs.CONTIN_GAMMA / res['q'][1]**2)
+    assert fig._suptitle.get_text() == 'CONTIN-like inversion'
+    fig, axes = plotter.Figure(1, 2)
+    fig.suptitle('my title')
+    plotter.DLSDistribution(distr, res, ax=axes)
+    assert fig._suptitle.get_text() == 'my title'  # figures given with ax= keep their title
 
 
 # ---------------------------------------------------------------- package

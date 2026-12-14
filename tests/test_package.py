@@ -1,6 +1,9 @@
 """Package-wide behavior: imports are silent, optional dependencies are only needed
-by the functions that use them, and log records come from per-module loggers."""
+by the functions that use them, log records come from per-module loggers, and the version
+is the same in the package, CITATION.cff and CHANGELOG.md."""
 import logging
+import os
+import re
 import subprocess
 import sys
 
@@ -12,6 +15,7 @@ from DSH import DLSfuncs
 from DSH import PostProcFunctions as PPF
 from DSH import SharedFunctions as sf
 
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OPTIONAL_PACKAGES = ['astropy', 'skimage', 'cvxpy']
 
 # Run in a fresh interpreter, where DSH is not imported yet. Setting sys.modules[name] = None
@@ -42,6 +46,28 @@ def test_imports_are_silent_without_optional_packages(tmp_path):
                          capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
     assert res.stdout.strip() == 'ok'
+
+
+def _read_repo_file(fname):
+    fpath = os.path.join(REPO_ROOT, fname)
+    if not os.path.isfile(fpath):
+        pytest.skip(fname + ' not found: tests run outside the repository')
+    with open(fpath, encoding='utf-8') as fin:
+        return fin.read()
+
+
+def test_version_and_release_date_agree():
+    """DSH.__version__, CITATION.cff and the latest version of CHANGELOG.md are the same, with the same release
+    date (the release workflow checks them again against the tag)"""
+    import DSH
+    cff = _read_repo_file('CITATION.cff')
+    changelog = _read_repo_file('CHANGELOG.md')
+    latest = re.search(r'^## \[([^\]]+)\] - (\d{4}-\d{2}-\d{2})', changelog, re.M)
+    assert latest is not None, 'CHANGELOG.md has no section "## [<version>] - <date>"'
+    assert latest.group(1) == DSH.__version__
+    assert re.search(r'^\[' + re.escape(DSH.__version__) + r'\]: https://', changelog, re.M), 'no link to the release'
+    assert re.search(r'^version:\s*"' + re.escape(DSH.__version__) + r'"\s*$', cff, re.M)
+    assert re.search(r'^date-released:\s*"' + latest.group(2) + r'"\s*$', cff, re.M)
 
 
 def test_log_records_come_from_module_loggers(caplog):

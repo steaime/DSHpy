@@ -197,7 +197,9 @@ class Kernel():
 
         The same as scipy.signal.convolve2d(imgInput, self.ToMatrix(), mode=self.convolveMode, **self.convolve_kwargs),
         computed with one 1D convolution per axis (ToSeparable()): about 15 times faster for 11x11 kernels.
-        Kernels with even sizes, or convolve_kwargs other than zero padding, use convolve2d
+        Kernels with even sizes, or convolve_kwargs other than zero padding, use convolve2d.
+        Without padding ('valid' convolution), the image must be at least as large as the kernel along every axis:
+        ValueError otherwise (convolve2d would swap image and kernel, if the image is smaller along every axis)
 
         Parameters
         ----------
@@ -207,6 +209,9 @@ class Kernel():
         -------
         2D float array: same shape as imgInput if self.Padding, otherwise smaller by the kernel size minus 1
         """
+        if (self.convolveMode=='valid' and any(int(n_img) < int(n_ker) for n_img, n_ker in zip(np.shape(imgInput), self.Shape))):
+            raise ValueError('Kernel.Convolve(): image of shape {0} smaller than the kernel ({1}): without padding, '
+                             'images must be at least as large as the kernel'.format(tuple(np.shape(imgInput)), 'x'.join(map(str, self.Shape))))
         separable = (self.Dimensions == 2 and all(int(n) % 2 == 1 for n in self.Shape) and
                      self.convolve_kwargs.get('boundary', 'fill') == 'fill' and float(self.convolve_kwargs.get('fillvalue', 0)) == 0 and
                      set(self.convolve_kwargs.keys()) <= {'boundary', 'fillvalue'})

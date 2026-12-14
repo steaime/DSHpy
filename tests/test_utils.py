@@ -33,9 +33,14 @@ def test_numbers_in_strings():
     (None, [0, 10, 1]),
     ([2, 5], [2, 5, 1]),
     ([2, -1, 3], [2, 10, 3]),
+    ((2, 5), [2, 5, 1]),
+    ([-3, 5], [0, 5, 1]),
 ])
 def test_validate_range(rng_in, expected):
+    """The range given is not modified (regression: it was completed and clipped in place, and tuples failed)"""
+    given = None if rng_in is None else type(rng_in)(rng_in)
     assert list(sf.ValidateRange(rng_in, MaxVal=10, MinVal=0)) == expected
+    assert rng_in == given
 
 
 def test_bisect_sorted_ascending_and_descending():
@@ -126,3 +131,35 @@ def test_analysis_log(tmp_path):
     assert 'note' in lines[1] and 'half way' in lines[1]
     assert 'completed' in lines[2] and lines[2].endswith(' s')
     assert 'failed' in lines[4] and 'ValueError: bad value' in lines[4]
+
+
+def test_analysis_log_is_best_effort(tmp_path, caplog):
+    """Regression: an error writing the analysis log made a successful step fail, or replaced the error of a failed step"""
+    folder = tmp_path / 'out'
+    # the log cannot be written: its name is taken by a folder
+    (folder / sf.ANALYSIS_LOG_FNAME).mkdir(parents=True)
+    with caplog.at_level('WARNING', logger='DSH.SharedFunctions'):
+        with sf.LogAnalysisStep(str(folder), 'Test.Step') as log_step:
+            log_step.Note('half way')
+            result = 42
+        with pytest.raises(ValueError, match='bad value'):
+            with sf.LogAnalysisStep(str(folder), 'Test.Fail'):
+                raise ValueError('bad value')
+    assert result == 42
+    # started, note, completed, started, failed
+    assert caplog.text.count('could not be written') == 5
+
+
+def test_analysis_log_current_folder_and_one_line_entries(tmp_path, monkeypatch):
+    """Regression: folder '' (the current folder) raised FileNotFoundError, and line breaks in the messages
+    broke the format of the log (one line per entry)"""
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(RuntimeError):
+        with sf.LogAnalysisStep('', 'Test.Lines', {'a': 'x\ny'}) as log_step:
+            log_step.Note('first\nsecond\r\nthird')
+            raise RuntimeError('line 1\nline 2')
+    lines = (tmp_path / sf.ANALYSIS_LOG_FNAME).read_text(encoding='utf-8').splitlines()
+    assert len(lines) == 3
+    assert 'started' in lines[0] and lines[0].endswith('a=x y')
+    assert 'note' in lines[1] and lines[1].endswith('first second third')
+    assert 'failed' in lines[2] and lines[2].endswith('RuntimeError: line 1 line 2')

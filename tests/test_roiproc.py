@@ -3,6 +3,7 @@ analyses run from configuration files."""
 import logging
 import os
 import shutil
+import warnings
 
 import numpy as np
 import pytest
@@ -506,6 +507,246 @@ def test_sals_rois_from_raw_mask():
     pxmask[:, :20] = 0
     masks, _ = SALS.GenerateROIs(labels, shape, ctr, maskRaw=pxmask)
     np.testing.assert_array_equal(masks[1] > 0, (labels == 1) & (pxmask > 0))
+
+
+# ---------------------------------------------------------------- DLS with several exposure times, negative lags
+
+def _two_exposure_data(rng, n_times=8, shape=(32, 36)):
+    """Images of 2 exposure times, interleaved (image 2*t+e): each exposure time has its own static speckle
+    pattern with a little noise, so that correlating images of different exposure times gives ~0"""
+    patterns = [make_speckle(shape, 3.0, rng) for _ in range(2)]
+    data = np.empty((2 * n_times,) + shape, dtype=np.float32)
+    for t in range(n_times):
+        for e in range(2):
+            data[2 * t + e] = 0.9 * patterns[e] + 0.1 * make_speckle(shape, 3.0, rng) + 0.1
+    return data
+
+
+def _center_masks(shape):
+    masks = np.zeros((2,) + shape, dtype=np.int8)
+    masks[0, 6:16, 6:30] = 1
+    masks[1, 16:26, 6:30] = 1
+    return masks
+
+
+@pytest.mark.filterwarnings('ignore:Mean of empty slice:RuntimeWarning')
+@pytest.mark.filterwarnings('ignore:Degrees of freedom:RuntimeWarning')
+def test_dls_two_exposure_times_reference_subset_and_drift(tmp_path, write_mifile, rng):
+    """Regression: with several exposure times, doDLS() with a list of reference times or with drift correction
+    correlated the reference images with images of the wrong exposure time and time (time indexes used as image
+    indexes), and the time delays of the g2-1 files were computed with the times of all images"""
+    n_times, lags = 8, [1, 2, 5]
+    data = _two_exposure_data(rng, n_times)
+    img_times = np.repeat(np.arange(n_times, dtype=float), 2) + np.tile([0.0, 0.001], n_times)
+    proc = RP.ROIproc(write_mifile(data), _center_masks(data.shape[1:]), imgTimes=img_times, expTimes=[1, 2])
+    proc.UpdateBBmargin(2)
+    runs = [('all', dict()), ('ref', dict(reftimes=np.arange(n_times))), ('drift', dict(drift_corr=2))]
+    for tag, kwargs in runs:
+        proc.doDLS(str(tmp_path / tag), lagtimes=lags, **kwargs)
+    for e in range(2):
+        for ridx in range(2):
+            fname = 'cI_ROI{0:03d}_e{1:02d}.dat'.format(ridx, e)
+            ref = np.loadtxt(tmp_path / 'all' / fname)
+            assert np.all(ref[:-1, 3] > 0.9)  # same speckle pattern: correlated
+            for tag in ['ref', 'drift']:
+                np.testing.assert_allclose(np.loadtxt(tmp_path / tag / fname), ref, rtol=1e-10, equal_nan=True)
+            # no drift: the cross-correlation peak is at the origin, within the subpixel noise
+            # (images of the other exposure time are uncorrelated: peaks anywhere in the search range)
+            for name in ['dx', 'dy']:
+                shifts = np.loadtxt(tmp_path / 'drift' / '{0}_ROI{1:03d}_e{2:02d}.dat'.format(name, ridx, e))[:, 2:]
+                assert np.all(np.abs(shifts[np.isfinite(shifts)]) < 0.25)
+            # time delays of the averaged g2-1: multiples of the time between times (1), not between images (0.5)
+            g2m1 = np.loadtxt(tmp_path / 'all' / 'g2m1_ROI{0:03d}_e{1:02d}.dat'.format(ridx, e))
+            np.testing.assert_allclose(g2m1[:, 0], [0] + lags, rtol=1e-6)
+
+
+def test_dls_negative_lags_contrast_once(tmp_path, write_mifile, rng):
+    """Regression: with negative lags (include_negative_lags=True), lag 0 was prepended to the list a second time:
+    the cI files had the column d0 twice (d0_raw, then d0=1 among the lags). Transposed cI files keep the rows of
+    version 1.1: the lags given, without a first lag 0 (with negative lags, the row of lag 0 is 1)"""
+    shape = (32, 36)
+    data = np.stack([0.8 * make_speckle(shape, 3.0, rng) + 0.2 * make_speckle(shape, 3.0, rng) for _ in range(6)])
+    proc = RP.ROIproc(write_mifile(data.astype(np.float32)), _center_masks(shape))
+    for tag, lags in [('with0', [-2, -1, 0, 1, 2]), ('without0', [-2, -1, 1, 2])]:
+        out = tmp_path / tag
+        proc.doDLS(str(out), lagtimes=lags, reftimes=list(range(6)), include_negative_lags=True)
+        with open(str(out / 'cI_ROI000_e00.dat'), 'r') as f:
+            hdr = f.readline().lstrip('#').split()
+        assert hdr == ['idx', 't', 'd0_raw', 'd-2', 'd-1', 'd1', 'd2']
+        log = (out / proc.out_names['DLS_log']).read_text(encoding='utf-8')
+        assert ('0 lagtime prepended' in log) == (tag == 'without0')
+        cI = np.loadtxt(str(out / 'cI_ROI000_e00.dat'))
+        # c(t, t-k) = c(t-k, t)
+        for k, col_neg, col_pos in [(1, 4, 5), (2, 3, 6)]:
+            np.testing.assert_allclose(cI[k:, col_neg], cI[:-k, col_pos], rtol=1e-10)
+        out_t = tmp_path / (tag + '_transposed')
+        proc.doDLS(str(out_t), lagtimes=lags, reftimes=[0, 2, 4], include_negative_lags=True, save_transposed=True)
+        trans = np.loadtxt(str(out_t / 'cI_ROI000_e00.dat'))
+        np.testing.assert_array_equal(trans[:, 0], lags)
+        col_of_lag = {-2: 3, -1: 4, 1: 5, 2: 6}
+        for row in trans:
+            expected = np.ones(3) if row[0] == 0 else cI[[0, 2, 4], col_of_lag[int(row[0])]]
+            np.testing.assert_allclose(row[1:], expected, rtol=1e-10)
+    # without negative lags, no row of lag 0
+    out_t = tmp_path / 'all_transposed'
+    proc.doDLS(str(out_t), lagtimes='all', reftimes=[0, 2], save_transposed=True)
+    np.testing.assert_array_equal(np.loadtxt(str(out_t / 'cI_ROI000_e00.dat'))[:, 0], [1, 2, 3, 4, 5])
+
+
+@pytest.mark.parametrize('num_rois', [1, 2])
+def test_load_iavg_reads_saved_sls(tmp_path, write_mifile, rng, num_rois):
+    """Regression: LoadIavg() (used by doSLS(force_calc=False) and doDLS(force_SLS=False)) skipped one time column
+    of Iavg.dat and two of exptimes.dat, ignored the number of exposure times and failed with one ROI"""
+    data = _two_exposure_data(rng, 6)
+    data[1::2] *= 3  # second exposure time: brighter
+    proc = RP.ROIproc(write_mifile(data), _center_masks(data.shape[1:])[:num_rois], expTimes=[1, 2])
+    out = str(tmp_path / 'sls')
+    all_exp, best, best_idx, _ = proc.doSLS(out)
+    loaded = proc.LoadIavg(out)
+    assert loaded[0].shape == (6, 2, num_rois) and loaded[1].shape == (6, num_rois) and loaded[2].shape == (6, num_rois)
+    np.testing.assert_allclose(loaded[0], all_exp, rtol=1e-6)
+    np.testing.assert_allclose(loaded[1], best, rtol=1e-6)
+    np.testing.assert_array_equal(loaded[2], best_idx)
+    reloaded = proc.doSLS(out, force_calc=False)
+    np.testing.assert_allclose(reloaded[1], best, rtol=1e-6)
+
+
+def test_iavg_and_roicoords_headers_match_columns(tmp_path, write_mifile, rng):
+    """Regression: with more than 2 ROI coordinates, the header of Iavg.dat named all of them, but only 2 were saved"""
+    shape = (32, 36)
+    coords = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    proc = RP.ROIproc(write_mifile((rng.random((4,) + shape) + 1).astype(np.float32)), _center_masks(shape),
+                      ROImetadata={'coords': coords, 'coord_names': ['x', 'y', 'w']})
+    out = tmp_path / 'sls'
+    proc.doSLS(str(out))
+    for fname in ['Iavg.dat', 'ROIcoords.dat']:
+        with open(str(out / fname), 'r') as f:
+            hdr = f.readline().lstrip('#').strip().split('\t')
+        assert len(hdr) == np.loadtxt(str(out / fname), ndmin=2).shape[1]
+    assert open(str(out / 'Iavg.dat')).readline().lstrip('#').split('\t')[:3] == ['x', 'y', 't0.000']
+
+
+def test_load_from_config_many_rois_and_skiprows(tmp_path, write_mifile, rng):
+    """Regression: the coordinates of more than 1000/4 ROIs were exported with '...' (np.array2string) and could not be
+    reloaded; the option 'skiprows' of [ImgTimes] (as in the template ROIproc_config.ini) was ignored"""
+    shape = (30, 40)
+    masks = np.zeros((300,) + shape, dtype=np.int8)
+    for i in range(300):
+        masks[i, 2 * (i // 20):2 * (i // 20) + 2, 2 * (i % 20):2 * (i % 20) + 2] = 1
+    coords = np.column_stack([np.arange(300.0), np.arange(300.0) / 7, np.ones(300), 2 * np.ones(300)])
+    proc = RP.ROIproc(write_mifile((rng.random((3,) + shape) + 1).astype(np.float32)), masks,
+                      ROImetadata={'coords': coords, 'coord_names': ['a', 'b']})
+    proc.ExportConfiguration(str(tmp_path / 'cfg'))
+    reloaded = RP.LoadFromConfig(str(tmp_path / 'cfg' / 'ROIprocConfig.ini'), runAnalysis=False)
+    assert reloaded.CountROIs() == 300
+    np.testing.assert_allclose(reloaded.ROIcoords, coords)
+    # image times from a file with a header line that is not a comment
+    times_file = tmp_path / 'cfg' / 'times.txt'
+    times_file.write_text('time\n0.0\n0.25\n0.75\n')
+    config = Config.Config(str(tmp_path / 'cfg' / 'ROIprocConfig.ini'))
+    config.Set('ImgTimes', 'file', str(times_file))
+    config.Set('ImgTimes', 'usecol', '0')
+    config.Set('ImgTimes', 'skiprows', '1')
+    config.RemoveOption('ImgTimes', 'skiprow')
+    reloaded = RP.LoadFromConfig(config, runAnalysis=False)
+    np.testing.assert_allclose(np.ravel(reloaded.imgTimes), [0.0, 0.25, 0.75])
+
+
+def test_sls_config_labels_and_run_from_config_options(tmp_path, write_mifile, rng):
+    """Regression: doSLS() exported its configuration as generated by doDLS(); RunFromConfig() ran SLS analyses
+    without their options (norm_PDdata, CorrExptime...) and without the configuration parameters to export"""
+    shape = (32, 36)
+    proc = RP.ROIproc(write_mifile((rng.random((4,) + shape) + 1).astype(np.float32)), _center_masks(shape))
+    out = tmp_path / 'sls'
+    proc.doSLS(str(out), CorrExptime=False)
+    config = Config.Config(str(out / 'ROIprocConfig.ini'))
+    assert config.Get('General', 'generated_by') == 'ROIproc.doSLS'
+    proc.RunFromConfig(str(out / 'ROIprocConfig.ini'))
+    config = Config.Config(str(out / 'reproc' / 'ROIprocConfig.ini'))
+    assert config.Get('General', 'generated_by') == 'ROIproc.RunFromConfig(SLS)'
+    assert config.Get('Analysis', 'CorrExptime', None, bool) is False
+
+
+# ---------------------------------------------------------------- SALS: configuration round trips
+
+def test_sals_raw_mask_and_config_round_trip(tmp_path, write_mifile, rng):
+    """Regression: SALS() with a raw mask of ROIs failed; GenerateROIs() did not update the slices exported to the
+    configuration; the center was reloaded as integers; the pixel mask was written as int8 (overflow with values
+    up to 255); the parameters of q were not reloaded; repr() raised AttributeError"""
+    shape, ctr = (32, 40), [20.5, 16.25]
+    mi = write_mifile((rng.random((4,) + shape) + 1).astype(np.float32))
+    r_map, a_map = sf.PixelCoordGrid(shape, center=ctr, coords='polar')
+    labels = np.full(shape, -1, dtype=np.int32)
+    labels[(r_map >= 3) & (r_map < 8)] = 0
+    labels[(r_map >= 8) & (r_map < 14)] = 1
+    px_mask = np.full(shape, 255, dtype=np.uint8)
+    px_mask[:, :4] = 0
+    sals = SALS.SALS(mi, ctr, labels, maskRaw=px_mask, qCalcParams={'feff': 50.0, 'wavelength': 0.6328})
+    assert sals.ROIslices is None and 'rSlices' not in sals.GetSALSparams()
+    assert repr(sals).startswith('<SALS object: MIfile') and 'SALS class' in str(sals)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        with np.errstate(invalid='ignore'):
+            sals.doDLS(str(tmp_path / 'raw'), lagtimes=[1])
+    assert not [w for w in caught if issubclass(w.category, sf.IntegerOverflowWarning)]
+    reloaded = SALS.LoadFromConfig(str(tmp_path / 'raw' / 'SALSconfig.ini'), runAnalysis=False)
+    assert reloaded.centerPos == ctr and reloaded.qCalcParams['feff'] == 50.0
+    np.testing.assert_array_equal(reloaded.ROI_masks > 0, sals.ROI_masks > 0)
+    # slices: GenerateROIs() updates them
+    sals.GenerateROIs([[2, 7, 14], [-3.15, 3.15]])
+    assert sals.GetSALSparams()['rSlices'] == [2, 7, 14] and sals.CountROIs() == 2
+    sals.doDLS(str(tmp_path / 'slices'), lagtimes=[1])
+    reloaded = SALS.LoadFromConfig(str(tmp_path / 'slices' / 'SALSconfig.ini'), runAnalysis=False)
+    np.testing.assert_array_equal(reloaded.ROI_masks > 0, sals.ROI_masks > 0)
+
+
+def test_sals_run_from_config_exports_sals_config(tmp_path, write_mifile, rng):
+    """Regression: DLS analyses of SALS run from a configuration file (SALS.LoadFromConfig(runAnalysis=True), as
+    dsh-sals) exported their configuration as ROIprocConfig.ini: the name of the file depended on the label
+    'generated_by', which RunFromConfig() sets to ROIproc.RunFromConfig(DLS)"""
+    mi = write_mifile((rng.random((4, 32, 40)) + 1).astype(np.float32))
+    sals = SALS.SALS(mi, [20, 16], [[2, 7, 14], [-3.15, 3.15]])
+    sals.doDLS(str(tmp_path / 'dls'), lagtimes=[1])
+    for an_type in ['DLS', 'SLS']:
+        config = Config.Config(str(tmp_path / 'dls' / 'SALSconfig.ini'))
+        config.Set('Analysis', 'type', an_type)
+        SALS.LoadFromConfig(config, runAnalysis=True, outputSubfolder=an_type)
+        assert not (tmp_path / 'dls' / an_type / 'ROIprocConfig.ini').exists()
+        out_config = Config.Config(str(tmp_path / 'dls' / an_type / 'SALSconfig.ini'))
+        assert out_config.Get('General', 'generated_by') == 'SALS.RunFromConfig({0})'.format(an_type)
+        assert out_config.Get('SALS', 'ctrPos', None, float) == [20, 16]
+
+
+def test_sals_load_from_config_relative_paths(tmp_path, write_mifile, rng, monkeypatch):
+    """Regression: SALS.LoadFromConfig() resolved the relative paths of a configuration file without General.folder
+    from the current folder instead of the folder of the configuration file"""
+    data = (rng.random((4, 32, 40)) + 1).astype(np.float32)
+    write_mifile(data, name='sals_data')
+    (tmp_path / 'cfg').mkdir()
+    (tmp_path / 'cfg' / 'SALS_hand.ini').write_text('\n'.join([
+        '[MIfile]', 'filename = ' + os.path.join('..', 'sals_data.dat'), 'shape = [4, 32, 40]', 'px_format = f',
+        'hdr_len = 0', 'fps = 1.0', 'px_size = 1.0',
+        '[SALS]', 'ctrpos = [20.5, 16]', 'rslices = [2, 7, 14]', 'aslices = [-3.15, 3.15]', '']))
+    (tmp_path / 'elsewhere').mkdir()
+    monkeypatch.chdir(tmp_path / 'elsewhere')
+    sals = SALS.LoadFromConfig(os.path.join('..', 'cfg', 'SALS_hand.ini'), runAnalysis=False)
+    assert sals.centerPos == [20.5, 16.0] and sals.CountROIs() == 2
+    sals.MIinput.OpenForReading()
+    np.testing.assert_array_equal(sals.MIinput.GetImage(3), data[3])
+    sals.MIinput.Close()
+
+
+def test_sals_raw_mask_sector_across_negative_x_axis():
+    """Regression: the angle of a ROI given by a raw mask was the middle of its smallest and largest angle, wrong for
+    sectors across the negative x axis (angles close to +pi and -pi): center 0 and width 2pi"""
+    shape, ctr = (41, 41), [20, 20]
+    r_map, a_map = sf.PixelCoordGrid(shape, center=ctr, coords='polar')
+    labels = np.full(shape, -1, dtype=np.int32)
+    labels[(r_map > 3) & (r_map < 15) & (np.abs(a_map) > np.pi - 0.3)] = 0
+    labels[(r_map > 3) & (r_map < 15) & (np.abs(a_map) < 0.3)] = 1
+    masks, coords = SALS.GenerateROIs(labels, shape, ctr)
+    assert abs(abs(coords[0, 1]) - np.pi) < 0.05 and 0.4 < coords[0, 3] < 0.65
+    assert abs(coords[1, 1]) < 0.05 and 0.4 < coords[1, 3] < 0.65
 
 
 # --------------------------------------------------------------------------

@@ -4,6 +4,7 @@ import bisect
 import collections
 import contextlib
 import math
+import re
 import numpy as np
 from scipy import sparse
 from multiprocessing import Process
@@ -397,6 +398,26 @@ def LoadImageTimes(img_times_source, usecols=0, skiprows=1, root_folder=None, de
     '''
     return iof.LoadImageTimes(img_times_source, usecols=usecols, skiprows=skiprows, root_folder=root_folder, return_unique=return_unique)
 
+def _TransposedTable(values, lags, row_lags, lag0_row):
+    '''
+    Table of a transposed cI file (ROIproc.doDLS(save_transposed=True)): one row per time delay of row_lags,
+    with the time delay, then one value per reference time
+    
+    Parameters
+    ----------
+    - values :   2D array [reference time, lag], one column per lag of lags (e.g. the cI of one ROI)
+    - lags :     lags of the columns of values
+    - row_lags : lags of the rows of the table. The row of lag 0 is not taken from values, it is lag0_row
+    - lag0_row : 1D array, one value per reference time: the row of lag 0
+    
+    Returns
+    -------
+    - 2D array, with len(row_lags) rows and 1+values.shape[0] columns
+    '''
+    lag_col = {int(l): i for i, l in enumerate(lags)}
+    rows = [lag0_row if int(l) == 0 else values[:, lag_col[int(l)]] for l in row_lags]
+    return np.append(np.reshape(np.asarray(row_lags, dtype=float), (-1, 1)), np.reshape(np.asarray(rows, dtype=float), (len(row_lags), values.shape[0])), axis=1)
+
 def AverageG2M1_multi(cI_file_list, avg_interval=None, save_fname=None, save_prefix='g2m1', cut_prefix_len=2, delimiter='\t', comment='#', save_stderr=False,
                       sharp_bound=False, lag_tolerance=1e-2, lag_tolerance_isrelative=True, imgTimes=None, verbose=0, num_threads=1):
     """AverageG2M1() on a list of cI files, on num_threads processes at a time (see AverageG2M1() for the parameters)"""
@@ -731,7 +752,7 @@ def ValidateShiftRange(ShiftRange, ImageShape=None, useROI=None, minRange=None, 
                     if couple of integers [margin_x, margin_y] search range is [-margin_x, margin_x, -margin_y, margin_y]
     - ImageShape :  shape of the input images [num_row, num_col], or None
                     if None, the program won't check that the correctly-formatted SearchRange is compatible with image size
-    - useROI :      ROI coordinates, in the form [min_row, min_col, max_row, max_col], or None
+    - useROI :      ROI coordinates, in the form [min_row, min_col, max_row+1, max_col+1], or None
     - minRange, maxRange: positive integers. If specified, limit range to the [minRange, maxRange] interval
                     NOTE: 'shape' validation based on ImageShape and useROI has the priority over minRange
                     
@@ -792,11 +813,13 @@ def CalcCrosscorrMatrix(Image, Reference, SearchRange=1, SearchROI=None, Validat
                           min_y, max_y are minimum and maximum y lags (along rows)
                     if integer, search range is [-margin, margin, -margin, margin]
                     if couple of integers [margin_x, margin_y] search range is [-margin_x, margin_x, -margin_y, margin_y]
-    - SearchROI :   4D vector with ROI definition, in the form [min_row, min_col, max_row, max_col], 
+    - SearchROI :   4D vector with ROI definition, in the form [min_row, min_col, max_row+1, max_col+1], 
                     compatible with ROIproc.ROIboundingBoxes
-                    If None, it is set to the largest subset allowing to explore the whole SearchRange
+                    The Reference cropped to SearchROI is compared with the Image cropped to SearchROI shifted by each lag.
+                    If None, each element of Xcorr is computed on the whole overlap between the Image and the shifted Reference
+                    (the overlap shrinks as the shift grows)
                     NOTE: ROI should be far enough from the boundaries to allow searching in the expected range.
-                          If this is not the case, SearchRange will be adapted
+                          If this is not the case (and ValidateInput is True), SearchRange will be adapted
     - ValidateInput : if True, validate SearchRange and SearchROI. Else, assume that it will be valid (to increase computation speed)
     - CovarianceNorm : ['variance', 'mean', 'none'] 
                     if 'none', compute (non-normalized) covariance matrix: covar = <IJ>-<I><J>
@@ -916,7 +939,7 @@ def FindSubpixelPeak(Matrix, TopLeftCoord=(0,0), Method='paraboloid', SubPixelOn
     ----------
     - Matrix: 2D vector
     - TopLeftCoord : couple of float representing the coordinates (x, y) of top-left pixel of the Matrix
-    - Method : ['none', 'paraboloid', 'centroid', 'overlap']. Method to compute the position with subpixel resolution
+    - Method : ['none', 'paraboloid', 'centroid']. Method to compute the position with subpixel resolution
                 - 'none': return pixel-resolved peak position
                 - 'paraboloid': approximate the peak height with a 2D paraboloid, 
                                 use peak neighborhood to fix paraboloid coefficients,
@@ -1036,7 +1059,7 @@ def FindCrosscorrPeak(Image, Reference, SearchRange, SearchROI=None, SubgridShap
                           min_y, max_y are minimum and maximum y lags (along rows)
                     if integer, search range is [-margin, margin, -margin, margin]
                     if couple of integers [margin_x, margin_y] search range is [-margin_x, margin_x, -margin_y, margin_y]
-    - SearchROI :   None, 4D vector with ROI definition, in the form [min_row, min_col, max_row, max_col], 
+    - SearchROI :   None, 4D vector with ROI definition, in the form [min_row, min_col, max_row+1, max_col+1], 
                     compatible with ROIproc.ROIboundingBoxes
     - SubgridShape: None or couple of int (M,N). Eventually divide the validated SearchROI into a grid of MxN ROIs
                     (M ROIs along x axis, N along y axis), and process drifts independently in each subROI, 
@@ -1181,7 +1204,7 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
         config_folder = sf.GetFolderFromCompletePath(ConfigParams)
         if folder_root is None:
             folder_root = config_folder
-            logger.warning('ROIproc.LoadFromConfig: root folder inferred from configuration filename: ' + str(folder_root))
+            logger.info('ROIproc.LoadFromConfig: root folder inferred from configuration filename: ' + str(folder_root))
         # same folder, also if one is absolute and the other relative (General.folder is saved as an absolute path)
         elif os.path.normcase(os.path.abspath(folder_root)) != os.path.normcase(os.path.abspath(config_folder)):
             logger.warning('ROIproc.LoadFromConfig: root folder from configuration file ({0}) is different from that inferred from configuration filename ({1})'.format(folder_root, config_folder))
@@ -1229,7 +1252,7 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
         if roi_num is not None:
             logger.debug('ROIproc.LoadFromConfig loading {0} ROIs'.format(roi_num))
         roi_maskfile = sf.GetAbsolutePath(config.Get('ROIs', 'mask_file', None, str), root_path=folder_root)
-        logger.debug('ROIproc.LoadFromConfig reading integer mask {0} (shape {1} expected)'.format(roi_maskfile, MIin.ImageShape()))
+        logger.debug('ROIproc.LoadFromConfig reading integer mask {0} (shape {1} expected)'.format(roi_maskfile, [int(s) for s in MIin.ImageShape()]))
         roi_int_mask = MI.ReadBinary(roi_maskfile, MIin.ImageShape(), 'i')
         if roi_int_mask is None:
             ROImasks = None
@@ -1241,7 +1264,8 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
         if config.HasOption('ROIs', 'coord_file'):
             roi_coord_file = sf.GetAbsolutePath(config.Get('ROIs', 'coord_file', '', str), root_path=folder_root)
             ROIcoords, ROInames, NormFact, ROIbb = iof.LoadROIcoords(roi_coord_file)
-            ROImetadata['coords'] = np.array2string(ROIcoords, separator=',')
+            # a list: np.array2string() summarizes arrays of more than 1000 numbers with '...'
+            ROImetadata['coords'] = ROIcoords.tolist()
             ROImetadata['coord_names'] = ROInames
             logger.debug('ROIproc.LoadFromConfig: ROI coordinates has shape {0} (coordinate names: {1})'.format(ROIcoords.shape, ROInames))
         else:
@@ -1262,12 +1286,13 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
     elif config.HasOption('ImgTimes', 'file'):
         num_times = config.Get('ImgTimes', 'number', 0, str)
         imgtimes_fname = config.Get('ImgTimes', 'file', None, str)
-        if miin_isstack:
+        if miin_isstack and not isinstance(imgtimes_fname, str):
             imgtimes_fname = [sf.GetAbsolutePath(fname, root_path=folder_root) for fname in imgtimes_fname]
         else:
             imgtimes_fname = sf.GetAbsolutePath(imgtimes_fname, root_path=folder_root)
         imgtimes_usecol = config.Get('ImgTimes', 'usecol', 0, int)
-        imgtimes_skiprow = config.Get('ImgTimes', 'skiprow', 0, int)
+        # 'skiprows' (the name in numpy.loadtxt) is also accepted
+        imgtimes_skiprow = config.Get('ImgTimes', 'skiprow', config.Get('ImgTimes', 'skiprows', 0, int), int)
         img_times = iof.LoadImageTimes(imgtimes_fname, usecols=imgtimes_usecol, skiprows=imgtimes_skiprow, root_folder=None, return_unique=False)
         logger.debug('ROIproc.LoadFromConfig: {0} image times loaded from file {1}, column {2} (expected: {3})'.format(len(img_times), imgtimes_fname, imgtimes_usecol, num_times))
     else:
@@ -1278,13 +1303,13 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
         logger.debug('ROIproc.LoadFromConfig: {0} exposure times loaded from config file: {1}'.format(len(exp_times), exp_times))
     elif config.HasOption('ExpTimes', 'file'):
         num_exptimes = config.Get('ExpTimes', 'number', 0, str)
-        exptimes_fname = sf.GetAbsolutePath(config.Get('ExpTimes', 'file', None, str), root_path=folder_root)
-        if miin_isstack:
+        exptimes_fname = config.Get('ExpTimes', 'file', None, str)
+        if miin_isstack and not isinstance(exptimes_fname, str):
             exptimes_fname = [sf.GetAbsolutePath(fname, root_path=folder_root) for fname in exptimes_fname]
         else:
             exptimes_fname = sf.GetAbsolutePath(exptimes_fname, root_path=folder_root)
         exptimes_usecol = config.Get('ExpTimes', 'usecol', 0, int)
-        exptimes_skiprow = config.Get('ExpTimes', 'skiprow', 0, int)
+        exptimes_skiprow = config.Get('ExpTimes', 'skiprow', config.Get('ExpTimes', 'skiprows', 0, int), int)
         exp_times = iof.LoadImageTimes(exptimes_fname, usecols=exptimes_usecol, skiprows=exptimes_skiprow, root_folder=None, return_unique=True)
         logger.debug('ROIproc.LoadFromConfig: {0} exposure times loaded from file {1}, column {2} (expected: {3})'.format(len(exp_times), exptimes_fname, exptimes_usecol, num_exptimes))
     else:
@@ -1786,7 +1811,8 @@ class ROIproc():
         """
         
         sf.CheckCreateFolder(SaveFolder)
-        ROIhdr_str = self.txt_delim.join(self.ROIcoord_names)
+        # the first (up to) 2 ROI coordinates are saved, with their names
+        ROIhdr_str = self.txt_delim.join(self.GetCoordNames(self.NumSavedCoords()))
         flat_times = self.imgTimes.reshape(-1)
         
         str_hdr = ''.join([self.txt_delim+'t{0:.3f}'.format(flat_times[i])
@@ -1813,45 +1839,65 @@ class ROIproc():
             np.savetxt(os.path.join(SaveFolder, 'baseline.dat'), np.append(self.ROIcoords[:,:2], NormData[1].T, axis=1),
                        header=str_hdr_avg, **self.savetxt_kwargs)
 
-    def LoadIavg(self, outFolder, skipcols=2):
-        Ir_allexp, Ir, best_exptimes = None, None, None
-        Iavg_fpath = os.path.join(outFolder, self.out_names['Iavg'])
-        if os.path.isfile(Iavg_fpath):
-            Iavg = np.loadtxt(Iavg_fpath, **self.savetxt_kwargs)
-            if (Iavg.shape[1] > skipcols):
-                Iavg = Iavg[:,skipcols:].T
-                logger.debug('Loading average intensity data from {0}: output has shape {1}'.format(Iavg_fpath, Iavg.shape))
-            else:
-                Iavg = None
-                logger.warning('Loading average intensity data from {0} failed (column number {1} not exceeding columns to be skipped, {2}): None returned'.format(Iavg_fpath, Iavg.shape[1], skipcols))
-        else:
-            Iavg = None
-        if Iavg is None:
-            Iav_allexp = None
-        else:
-            Iavraw_fpath = os.path.join(outFolder, self.out_names['Iavg_raw'])
-            if os.path.isfile(Iavraw_fpath):
-                Iav_allexp = np.loadtxt(Iavraw_fpath, **self.savetxt_kwargs)
-                if (Iav_allexp.shape[1] > skipcols):
-                    Iav_allexp = Iav_allexp[:,skipcols:].T
-                    Iav_allexp = np.expand_dims(Iav_allexp, axis=1)
-                    logger.debug('Loading raw average intensity data from {0}: output has shape {1}'.format(Iavraw_fpath, Iav_allexp.shape))
+    def NumSavedCoords(self):
+        """Number of ROI coordinates saved in the output files of SLS (Iavg.dat...): the first 2 at most"""
+        return min(2, self.ROIcoords.shape[1])
+
+    def GetCoordNames(self, num_cols):
+        """Names of the first num_cols columns of ROIcoords: ROIcoord_names, then their errors
+        (e.g. SALS: r, theta, then r_err, theta_err), then coord<i>"""
+        names = list(self.ROIcoord_names) + [name + '_err' for name in self.ROIcoord_names]
+        return names[:num_cols] + ['coord' + str(i) for i in range(len(names), num_cols)]
+
+    def LoadIavg(self, outFolder, skipcols=None):
+        """Loads the results of SLS saved by SaveIavg()
+
+        Parameters
+        ----------
+        outFolder : folder with the results of SLS (output folder of doSLS())
+        skipcols :  number of ROI coordinate columns of Iavg.dat and Iavg_raw.dat
+                    (None: the number saved by SaveIavg(), NumSavedCoords())
+
+        Returns
+        -------
+        Iav_allexp :    None or 3D array [time, exposure time, ROI], average intensity with every exposure time (Iavg_raw.dat)
+        Iavg :          None or 2D array [time, ROI], normalized average intensity (Iavg.dat)
+        best_exptimes : None or 2D array [time, ROI] (int), index of the exposure time chosen for Iavg (exptimes.dat)
+                        All three are None if Iavg.dat cannot be read
+        """
+        if skipcols is None:
+            skipcols = self.NumSavedCoords()
+        Iav_allexp, best_exptimes = None, None
+        Iavg = self._LoadIavgFile(os.path.join(outFolder, self.out_names['Iavg']), skipcols)
+        if Iavg is not None:
+            Iav_allexp = self._LoadIavgFile(os.path.join(outFolder, self.out_names['Iavg_raw']), skipcols)
+            if Iav_allexp is not None:
+                if Iav_allexp.shape == (Iavg.shape[0] * self.NumExpTimes(), Iavg.shape[1]):
+                    Iav_allexp = Iav_allexp.reshape((Iavg.shape[0], self.NumExpTimes(), Iavg.shape[1]))
                 else:
+                    logger.warning('Raw average intensity data of shape {0} incompatible with {1} times, {2} exposure times and {3} ROIs: not loaded'.format(Iav_allexp.shape, 
+                                   Iavg.shape[0], self.NumExpTimes(), Iavg.shape[1]))
                     Iav_allexp = None
-                    logger.warning('Loading raw average intensity data from {0} failed (column number {1} not exceeding columns to be skipped, {2}): None returned'.format(Iavraw_fpath, Iav_allexp.shape[1], skipcols))
-        Iexp_fpath = os.path.join(outFolder, 'exptimes.dat')
-        if os.path.isfile(Iexp_fpath):
-            best_exptimes = np.loadtxt(Iexp_fpath, **self.savetxt_kwargs)
-            if (best_exptimes.shape[1] > skipcols):
-                best_exptimes = best_exptimes[:,skipcols:].T
-                logger.debug('Loading best exposure times from {0}: output has shape {1}'.format(Iexp_fpath, best_exptimes.shape))
-            else:
-                best_exptimes = None
-                logger.warning('Loading best exposure times from {0} failed (column number {1} not exceeding columns to be skipped, {2}): None returned'.format(Iexp_fpath, best_exptimes.shape[1], skipcols))
-        else:
-            best_exptimes = None
-                
+            # exptimes.dat has no ROI coordinates
+            best_exptimes = self._LoadIavgFile(os.path.join(outFolder, 'exptimes.dat'), 0)
+            if best_exptimes is not None:
+                if best_exptimes.shape == Iavg.shape:
+                    best_exptimes = best_exptimes.astype(int)
+                else:
+                    logger.warning('Best exposure times of shape {0} incompatible with average intensity data of shape {1}: not loaded'.format(best_exptimes.shape, Iavg.shape))
+                    best_exptimes = None
         return Iav_allexp, Iavg, best_exptimes
+
+    def _LoadIavgFile(self, fpath, skipcols):
+        """Data [time, ROI] of a file written by SaveIavg() (one line per ROI, skipcols coordinate columns), or None"""
+        if not os.path.isfile(fpath):
+            return None
+        data = np.loadtxt(fpath, ndmin=2, **self.savetxt_kwargs)
+        if (data.shape[1] <= skipcols):
+            logger.warning('Loading data from {0} failed (column number {1} not exceeding columns to be skipped, {2}): None returned'.format(fpath, data.shape[1], skipcols))
+            return None
+        logger.debug('Loading data from {0}: output has shape {1}'.format(fpath, (data.shape[1] - skipcols, data.shape[0])))
+        return data[:,skipcols:].T
 
     def ROIaverageIntensity(self, stack1=None, no_buffer=False, imgs=None, no_boundingbox=False):
         return self.ROIaverageProduct(stack1, stack2=None, no_buffer=no_buffer, imgs=imgs, no_boundingbox=no_boundingbox)
@@ -2115,12 +2161,10 @@ class ROIproc():
                                                 'opt_resc_trans':opt_resc_trans
                                                 },
                                     }
-                analysis_params['General']['generated_by'] = 'ROIproc.doDLS'
-                config_fname = 'ROIprocConfig.ini'
                 if export_configparams is not None:
                     analysis_params = sf.UpdateDict(analysis_params, export_configparams)
-                    if 'SALS' in analysis_params['General']['generated_by']:
-                        config_fname = 'SALSconfig.ini'
+                # SALS analyses (SALS.doSLS) export a [SALS] section
+                config_fname = 'SALSconfig.ini' if 'SALS' in analysis_params else 'ROIprocConfig.ini'
                 self.ExportConfiguration(saveFolder, other_params=analysis_params, out_fname=config_fname)
         
         ROIavgs_allExp, ROIavgs_best, BestExptime_Idx = None, None, None
@@ -2252,7 +2296,9 @@ class ROIproc():
         force_SLS :             bool. If False, program will load previously computed SLS results if available.
         save_transposed:        bool. Format of correlation timetrace output
                                 - if False, classic cI output: one line per reference time, one column per time delay
-                                - if True, transposed output: one line per time delay, one column per reference time
+                                - if True, transposed output: one line per time delay, one column per reference time.
+                                  The time delays are the lags given, without a first lag 0 (the contrast, d0, is not saved).
+                                  With negative lags, lag 0 is in the middle: its line is the normalized correlation, 1
                                   NOTE: transposed output is incompatible with drift correction
         include_negative_lags:  Used if lagtimes=='all'. if False (default), only process prositive lagtimes. 
                                 If reftimes=='all', negative lagtimes are redundant and include_negative_lags will be set to False.
@@ -2287,7 +2333,9 @@ class ROIproc():
         # detailed log of the analysis (analysis_log.txt is the log of the analysis steps, see doDLS())
         fout = open(os.path.join(saveFolder, self.out_names['DLS_log']), 'w')
 
-        if reftimes=='all':
+        # reftimes: 'all', or list (or array) of reference times
+        all_reftimes = isinstance(reftimes, str) and reftimes=='all'
+        if all_reftimes:
             DLS_reftimes = np.arange(self.NumTimes())
             if include_negative_lags:
                 if self.log_verbose > 0:
@@ -2297,8 +2345,9 @@ class ROIproc():
         else:
             DLS_reftimes = np.asarray(reftimes)
 
-        if type(lagtimes) in [np.ndarray, np.array]:
-            lagtimes = list(lagtimes)
+        if not isinstance(lagtimes, str):
+            # Python integers: also in the exported configuration
+            lagtimes = [int(l) for l in lagtimes]
         if lagtimes=='all':
             if include_negative_lags:
                 DLS_lags = np.arange(-self.NumTimes()+1, self.NumTimes())
@@ -2311,11 +2360,15 @@ class ROIproc():
                 if self.log_verbose > 0:
                     sf.LogWrite('ROIproc.doDLS(): Negative lagtimes specified with include_negative_lags==False. Negative lag times will be removed from the list', 
                                 fLog=fout, logLevel=logging.WARNING, add_prefix='\n'+sf.TimeStr()+' | WARNING: ')
-        if DLS_lags[0] != 0:
+        if 0 not in DLS_lags:
             if self.log_verbose > 0:
                 sf.LogWrite('ROIproc.doDLS(): 0 lagtime prepended to DLS_lags', 
                             fLog=fout, logLevel=logging.WARNING, add_prefix='\n'+sf.TimeStr()+' | WARNING: ')
-            DLS_lags = np.insert(DLS_lags, 0, 0)
+        # Rows of the transposed cI files: the lags given, without a first lag 0 (as in version 1.1). With negative lags,
+        # lag 0 is in the middle: its row is the correlation normalized by the contrast (1)
+        trans_lags = [int(l) for l in (DLS_lags[1:] if DLS_lags[0] == 0 else DLS_lags)]
+        # lag 0 (contrast, d0) comes first, and only once (with negative lags, it is not the first of the list)
+        DLS_lags = np.insert(DLS_lags[DLS_lags != 0], 0, 0)
         DLS_lagnum = len(DLS_lags)
         if self.DebugMode or self.log_verbose > 2:
             sf.LogWrite('Complete list of lagtimes: ' + str(DLS_lags), 
@@ -2356,7 +2409,7 @@ class ROIproc():
                                         'type' : 'DLS',
                                         'out_folder' : os.path.abspath(saveFolder),
                                         'lagtimes' : lagtimes,
-                                        'reftimes' : reftimes,
+                                        'reftimes' : 'all' if all_reftimes else [int(t) for t in DLS_reftimes],
                                         'no_buffer' : no_buffer,
                                         'force_SLS' : force_SLS,
                                         'save_transposed' : save_transposed,
@@ -2368,11 +2421,10 @@ class ROIproc():
                             },}
         if drift_corr>0:
             analysis_params['Analysis']['drift_search_range'] = search_range
-        config_fname = 'ROIprocConfig.ini'
         if export_configparams is not None:
             analysis_params = sf.UpdateDict(analysis_params, export_configparams)
-            if 'SALS' in analysis_params['General']['generated_by']:
-                config_fname = 'SALSconfig.ini'
+        # SALS analyses (SALS.doDLS) export a [SALS] section
+        config_fname = 'SALSconfig.ini' if 'SALS' in analysis_params else 'ROIprocConfig.ini'
         self.ExportConfiguration(saveFolder, other_params=analysis_params, out_fname=config_fname)
         
         if self.log_verbose > 1:
@@ -2411,11 +2463,11 @@ class ROIproc():
             readrange = self.MIinput.Validate_zRange([e, -1, self.NumExpTimes()])
             idx_list = np.arange(*readrange, dtype=int)
             if self.log_verbose > 1:
-                sf.LogWrite('Now performing DLS on {0}-th exposure time. Using image range {1} ({2} images)'.format(e, readrange, len(idx_list)), 
+                sf.LogWrite('Now performing DLS on {0}-th exposure time. Using image range {1} ({2} images)'.format(e, [int(v) for v in readrange], len(idx_list)), 
                             fLog=fout, logLevel=logging.INFO, add_prefix='\n'+sf.TimeStr()+' | INFO: ')
             ISQavg = self.ROIaverageProduct(stack1=idx_list, stack2=idx_list, no_buffer=no_buffer, imgs=buf_images)
 
-            if reftimes=='all' and drift_corr==0:
+            if all_reftimes and drift_corr==0:
                 cI = np.nan * np.ones((ISQavg.shape[1], ISQavg.shape[0], DLS_lagnum), dtype=float)
                 cI[:,:,0] = np.subtract(np.divide(ISQavg, np.square(ROIavgs_allExp[:,e,:])), 1).T
                 if self.log_verbose > 1:
@@ -2483,14 +2535,15 @@ class ROIproc():
                             
                     # 
                     if drift_corr>0:
-                        ref_img = self.GetImage(DLS_reftimes[ref_tidx], buffer=buf_images)
+                        ref_img = self.GetImage(idx_list[DLS_reftimes[ref_tidx]], buffer=buf_images)
                         if self.DebugMode or self.log_verbose > 2:
                             sf.LogWrite('Reference image shape for drift correction: ' + str(ref_img.shape), 
                                             fLog=fout, logLevel=logging.DEBUG, add_prefix='\n'+sf.TimeStr()+' | DEBUG: ')
 
                     if len(cur_stack2)>0:
 
-                        IXavg = self.ROIaverageProduct(stack1=[idx_list[DLS_reftimes[ref_tidx]]]*len(cur_stack2), stack2=cur_stack2, 
+                        # cur_stack2 holds time indexes: the images of the current exposure time are idx_list[cur_stack2]
+                        IXavg = self.ROIaverageProduct(stack1=[idx_list[DLS_reftimes[ref_tidx]]]*len(cur_stack2), stack2=idx_list[cur_stack2], 
                                                                  no_buffer=no_buffer, imgs=buf_images)
 
                         if self.DebugMode or self.log_verbose > 2:
@@ -2510,7 +2563,7 @@ class ROIproc():
                                 else:
                                     # 'classic' cI formula
                                     if self.DebugMode or self.log_verbose > 2:
-                                        sf.LogWrite('test: IXavg[0,0] = <I(t={0},ROI0)I(t={1},ROI0)> = {2}'.format(idx_list[DLS_reftimes[ref_tidx]], cur_stack2[0], IXavg[0,0]), 
+                                        sf.LogWrite('test: IXavg[0,0] = <I(t={0},ROI0)I(t={1},ROI0)> = {2}'.format(idx_list[DLS_reftimes[ref_tidx]], idx_list[cur_stack2[0]], IXavg[0,0]), 
                                                     fLog=fout, logLevel=logging.DEBUG, add_prefix='\n'+sf.TimeStr()+' | DEBUG: ')
                                         sf.LogWrite('ROIavgs_allExp test: ' + str(ROIavgs_allExp[DLS_reftimes[ref_tidx],e,0]), 
                                                     fLog=fout, logLevel=logging.DEBUG, add_prefix='\n'+sf.TimeStr()+' | DEBUG: ')
@@ -2522,7 +2575,7 @@ class ROIproc():
                                     cI[:,ref_tidx,cur_lagidx[lidx]] = np.divide(cI[:,ref_tidx,cur_lagidx[lidx]], 0.5 * np.add(all_d0[:,DLS_reftimes[ref_tidx]], all_d0[:,cur_tidx2]))
                                 
                                 if drift_corr>0:
-                                    find_img = self.GetImage(cur_stack2[lidx], buffer=buf_images)
+                                    find_img = self.GetImage(idx_list[cur_stack2[lidx]], buffer=buf_images)
                                     if self.DebugMode or self.log_verbose > 2:
                                         sf.LogWrite('Image shape for drift correction: ' + str(find_img.shape), 
                                                     fLog=fout, logLevel=logging.DEBUG, add_prefix='\n'+sf.TimeStr()+' | DEBUG: ')
@@ -2550,14 +2603,17 @@ class ROIproc():
                 if self.log_verbose > 1:
                     sf.LogWrite('Now saving ROI {0} to file'.format(ridx), fLog=fout, logLevel=logging.INFO, add_prefix='\n'+sf.TimeStr()+' | INFO: ')
                 if save_transposed:
-                    np.savetxt(os.path.join(saveFolder, 'cI_ROI' + str(ridx).zfill(3) + '_e' + str(e).zfill(2) + '.dat'), np.append(DLS_lags[1:].reshape((-1, 1)), cI[ridx,:,1:].T, axis=1), 
+                    # row of lag 0, at the reference times with a valid contrast: correlation 1, displacement 0
+                    valid_d0 = np.logical_not(np.isnan(cI[ridx,:,0]))
+                    corr_lag0, displ_lag0 = np.where(valid_d0, 1.0, np.nan), np.where(valid_d0, 0.0, np.nan)
+                    np.savetxt(os.path.join(saveFolder, 'cI_ROI' + str(ridx).zfill(3) + '_e' + str(e).zfill(2) + '.dat'), _TransposedTable(cI[ridx], DLS_lags, trans_lags, corr_lag0), 
                                header='tau'+self.txt_delim + str(self.txt_delim).join(['t{0}'.format(l) for l in DLS_reftimes]), **self.savetxt_kwargs)    
                     if drift_corr>0 and ValidROI[ridx]:
-                        np.savetxt(os.path.join(saveFolder, 'cIcr_ROI' + str(ridx).zfill(3) + '_e' + str(e).zfill(2) + '.dat'), np.append(DLS_lags[1:].reshape((-1, 1)), cIcr[ridx,:,1:].T, axis=1), 
+                        np.savetxt(os.path.join(saveFolder, 'cIcr_ROI' + str(ridx).zfill(3) + '_e' + str(e).zfill(2) + '.dat'), _TransposedTable(cIcr[ridx], DLS_lags, trans_lags, corr_lag0), 
                                    header='tau'+self.txt_delim + str(self.txt_delim).join(['t{0}_cr'.format(l) for l in DLS_reftimes]), **self.savetxt_kwargs)                  
-                        np.savetxt(os.path.join(saveFolder, 'dx_ROI' + str(ridx).zfill(3) + '_e' + str(e).zfill(2) + '.dat'), np.append(DLS_lags[1:].reshape((-1, 1)), dxdy[ridx,:,1:,0].T, axis=1), 
+                        np.savetxt(os.path.join(saveFolder, 'dx_ROI' + str(ridx).zfill(3) + '_e' + str(e).zfill(2) + '.dat'), _TransposedTable(dxdy[ridx,:,:,0], DLS_lags, trans_lags, displ_lag0), 
                                    header='tau'+self.txt_delim + str(self.txt_delim).join(['t{0}_dx'.format(l) for l in DLS_reftimes]), **self.savetxt_kwargs)                  
-                        np.savetxt(os.path.join(saveFolder, 'dy_ROI' + str(ridx).zfill(3) + '_e' + str(e).zfill(2) + '.dat'), np.append(DLS_lags[1:].reshape((-1, 1)), dxdy[ridx,:,1:,1].T, axis=1), 
+                        np.savetxt(os.path.join(saveFolder, 'dy_ROI' + str(ridx).zfill(3) + '_e' + str(e).zfill(2) + '.dat'), _TransposedTable(dxdy[ridx,:,:,1], DLS_lags, trans_lags, displ_lag0), 
                                    header='tau'+self.txt_delim + str(self.txt_delim).join(['t{0}_dy'.format(l) for l in DLS_reftimes]), **self.savetxt_kwargs)                  
                 else:
                     first_cols = np.append(idx_list[DLS_reftimes].reshape((-1, 1)), self.imgTimes[idx_list[DLS_reftimes]].reshape((-1, 1)), axis=1)
@@ -2607,16 +2663,21 @@ class ROIproc():
 
         
         for i in range(len(search_prefix)):
-            if i>len(save_prefix):
+            if i>=len(save_prefix):
                 raise ValueError('The size of save_prefix (' + str(len(save_prefix)) + ') must match that of search_prefix (' + str(len(search_prefix)) + ')')
             tres_fnames = sf.FindFileNames(folder_path, Prefix=search_prefix[i], Ext='.dat')
             imtimes_fname = os.path.join(folder_path, self.out_names['imgTimes'])
             if os.path.isfile(imtimes_fname):
-                img_times = np.loadtxt(imtimes_fname)
+                img_times = np.loadtxt(imtimes_fname, ndmin=1)
             else:
                 img_times = None
             for cur_f in tres_fnames:
-                AverageG2M1(os.path.join(folder_path, cur_f), avg_interval=avg_interval, imgTimes=img_times, save_prefix=save_prefix[i], 
+                cur_times = img_times
+                exp_match = re.search(r'_e(\d+)\.dat$', cur_f)
+                if (img_times is not None) and (exp_match is not None) and self.NumExpTimes() > 1:
+                    # time delays are in time points of one exposure time: times of the images of that exposure time
+                    cur_times = img_times[int(exp_match.group(1))::self.NumExpTimes()]
+                AverageG2M1(os.path.join(folder_path, cur_f), avg_interval=avg_interval, imgTimes=cur_times, save_prefix=save_prefix[i], 
                             cut_prefix_len=len(search_prefix[i])-1, delimiter=self.txt_delim, comment=self.txt_comm, save_stderr=save_stderr, sharp_bound=sharp_bound, lag_tolerance=lag_tolerance, lag_tolerance_isrelative=lag_tolerance_isrelative)
 
     def ComputeRates(self, folder_path, search_prefix=['cI_'], save_prefix=['rate'], **kwargs):
@@ -2651,7 +2712,7 @@ class ROIproc():
         - self.out_names['ROI_mask']: integer mask with indices of the ROI every pixel belongs to. NOTE: no ROI overlap supported
         """
         sf.CheckCreateFolder(outFolder)
-        ROIhdr_str = self.txt_delim.join(self.ROIcoord_names+[name+'_err' for name in self.ROIcoord_names]+['norm', 'min_row[bb_base:' + str(self.BoundingBox[0]) + ']', 'min_col[bb_base:' + str(self.BoundingBox[1]) + ']', 'max_row', 'max_col'])
+        ROIhdr_str = self.txt_delim.join(self.GetCoordNames(self.ROIcoords.shape[1])+['norm', 'min_row[bb_base:' + str(self.BoundingBox[0]) + ']', 'min_col[bb_base:' + str(self.BoundingBox[1]) + ']', 'max_row', 'max_col'])
         roi_norms = np.expand_dims(self.ROI_maskSizes, axis=1)
         np.savetxt(os.path.join(outFolder, self.out_names['ROIcoords']), np.append(np.append(self.ROIcoords, roi_norms, axis=1), 
                                self.ROIboundingBoxes, axis=1), header=ROIhdr_str, **self.savetxt_kwargs)
@@ -2780,6 +2841,7 @@ class ROIproc():
                 no_buffer = config.Get(AnalysisSection, 'no_buffer', False, bool)
                 force_SLS = config.Get(AnalysisSection, 'force_SLS', True, bool)
                 drift_corr = config.Get(AnalysisSection, 'drift_corr', 0, int)
+                drift_method = config.Get(AnalysisSection, 'drift_method', 'paraboloid', str)
                 g2m1_averageN = config.Get(AnalysisSection, 'g2m1_averageN', 0, int)
                 g2m1_reterr = config.Get(AnalysisSection, 'g2m1_reterr', False, bool)
                 save_transposed = config.Get(AnalysisSection, 'save_transposed', False, bool)
@@ -2790,8 +2852,8 @@ class ROIproc():
                     new_out_folder = os.path.join(out_folder, OutputSubfolder)
                 export_configparams = sf.UpdateDict(export_configparams, {'Analysis': {'out_folder' : new_out_folder}})
                 if 'General' not in export_configparams:
-                    export_configparams['General'] = {'generated_by' : 'ROIproc.RunFromConfig(DLS)'}
-                self.doDLS(new_out_folder, lagtimes=lagtimes, reftimes=reftimes, drift_corr=drift_corr, no_buffer=no_buffer, 
+                    export_configparams['General'] = {'generated_by' : type(self).__name__ + '.RunFromConfig(DLS)'}
+                self.doDLS(new_out_folder, lagtimes=lagtimes, reftimes=reftimes, drift_corr=drift_corr, drift_method=drift_method, no_buffer=no_buffer, 
                                force_SLS=force_SLS, save_transposed=save_transposed, include_negative_lags=include_negative_lags, 
                                export_configparams=export_configparams, g2m1_averageN=g2m1_averageN, g2m1_reterr=g2m1_reterr)
                 logger.info('DLS analysis run and saved to folder {0}'.format(new_out_folder))
@@ -2805,8 +2867,13 @@ class ROIproc():
                     new_out_folder = os.path.join(out_folder, OutputSubfolder)
                 export_configparams = sf.UpdateDict(export_configparams, {'Analysis': {'out_folder' : new_out_folder}})
                 if 'General' not in export_configparams:
-                    export_configparams['General'] = {'generated_by' : 'ROIproc.RunFromConfig(SLS)'}
-                self.doSLS(new_out_folder, no_buffer=no_buffer, force_calc=True)
+                    export_configparams['General'] = {'generated_by' : type(self).__name__ + '.RunFromConfig(SLS)'}
+                self.doSLS(new_out_folder, no_buffer=no_buffer, force_calc=True,
+                           norm_PDdata=config.Get(AnalysisSection, 'norm_PDdata', True, bool),
+                           CorrExptime=config.Get(AnalysisSection, 'CorrExptime', True, bool),
+                           corr_bkg=config.Get(AnalysisSection, 'corr_bkg', True, bool),
+                           opt_resc_trans=config.Get(AnalysisSection, 'opt_resc_trans', False, bool),
+                           export_configparams=export_configparams)
                 logger.info('SLS analysis run and saved to folder {0}'.format(new_out_folder))            
             else:
                 logger.warning('ROIproc.RunFromConfig ERROR: unknown analysis type {0}'.format(an_type))

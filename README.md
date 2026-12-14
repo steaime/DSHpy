@@ -160,5 +160,7 @@ logging.getLogger('DSH').setLevel(logging.DEBUG) # more details from DSHpy only
 ## Development
  Changes between versions are listed in [CHANGELOG.md](CHANGELOG.md), planned work in [ROADMAP.md](ROADMAP.md). To run the tests, install the package with `pip install -e ".[test]"` and run `python -m pytest` (see [tests/README.md](tests/README.md)); GitHub Actions runs them on Linux, Windows and macOS for every pull request. Bugs and questions: [GitHub issues](https://github.com/steaime/DSHpy/issues).
 
+ Each version is a git tag `v<version>` (`v1.1`, `v1.2`, ...): `pip install git+https://github.com/steaime/DSHpy@v1.2` installs that version, and `git diff v1.1 v1.2` shows what changed. To release a version, set it and its date in `DSH/__init__.py`, `CITATION.cff` and `CHANGELOG.md`, merge into master, then tag the merge commit and push the tag (`git tag -a v1.3 -m "DSHpy 1.3"`, `git push origin v1.3`): the workflow `.github/workflows/release.yml` checks that the four agree, builds the sdist and wheel, and creates the GitHub release, with the notes of that version from the changelog.
+
 ## License
  DSHpy is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version (SPDX: `GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full text.

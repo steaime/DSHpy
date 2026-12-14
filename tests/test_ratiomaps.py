@@ -401,6 +401,51 @@ def test_bug_fixes(tmp_path):
     rmaps.CloseMaps()
 
 
+def test_compute_closes_only_its_own_files(tmp_path, monkeypatch):
+    """Regression: Compute() closed the files of the stacks of correlation maps kept by the CorrMaps objects
+    (CorrMaps.GetCorrMaps()), which it does not own: reading them afterwards failed (e.g. Plotter.CorrMap(): 'NoneType'
+    object has no attribute 'seek'). The files of the lags that are not common to both sets of maps were left open
+    instead (on Windows, they could not be deleted). Now Compute() reads the maps with stacks of its own, and closes
+    all their files, also when there is an error"""
+    m = msd_field(zero_frames=3)
+    cm1 = write_corrmaps(tmp_path / 'c1', {0: np.ones((T, H, W)), 1: corr_from_msd(m, Q1), 3: corr_from_msd(3 * m, Q1)})
+    cm2 = write_corrmaps(tmp_path / 'c2', {0: np.ones((T, H, W)), 1: corr_from_msd(m, Q2), 4: corr_from_msd(4 * m, Q2)})
+    stack_1 = cm1.GetCorrMaps()
+    assert all(mi.IsOpenReading() for mi in stack_1.MIfiles)
+    # MIfiles opened by Compute()
+    opened = []
+    open_for_reading = MI.MIfile.OpenForReading
+
+    def recording_open(self, *args, **kwargs):
+        opened.append(self)
+        return open_for_reading(self, *args, **kwargs)
+    monkeypatch.setattr(MI.MIfile, 'OpenForReading', recording_open)
+    rmaps = RaM.RatioMaps(cm1, cm2, str(tmp_path / 'out'), q_values=[Q1, Q2], norm_range=[0, 3])
+    rmaps.Compute()
+    assert len(opened) > 0 and not any(mi.IsOpenReading() for mi in opened)
+    # the stack kept by the maps 1 is untouched, and can be read
+    assert cm1.GetCorrMaps() is stack_1 and all(mi.IsOpenReading() for mi in stack_1.MIfiles)
+    np.testing.assert_allclose(stack_1.MIfiles[stack_1.IdxList.index(3)].GetImage(5, cropROI=[2, 1, 6, 4]),
+                               corr_from_msd(3 * m, Q1)[5, 1:5, 2:8], rtol=1e-6)
+    cm1.CloseMaps()
+    np.testing.assert_allclose(read_maps(rmaps)[1], m, rtol=1e-5, atol=1e-6)
+
+    # also after an error while reading the maps
+    def failing_time_mean(mifile, frames, region, max_frames):
+        mifile.OpenForReading()
+        raise RuntimeError('reading failed')
+    monkeypatch.setattr(RaM, '_time_mean', failing_time_mean)
+    opened.clear()
+    with pytest.raises(RuntimeError, match='reading failed'):
+        RaM.RatioMaps(cm1, cm2, str(tmp_path / 'err'), q_values=[Q1, Q2], norm_range=[0, 3]).Compute()
+    assert len(opened) > 0 and not any(mi.IsOpenReading() for mi in opened)
+    # on Windows, open files cannot be deleted
+    for folder in ['c1', 'c2']:
+        for fname in os.listdir(tmp_path / folder):
+            if fname.endswith('.dat'):
+                os.remove(tmp_path / folder / fname)
+
+
 def test_input_errors(tmp_path):
     m = msd_field()
     cm1 = write_corrmaps(tmp_path / 'c1', {1: corr_from_msd(m, Q1)})
