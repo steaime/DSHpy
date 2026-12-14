@@ -4,6 +4,10 @@ Notable changes to DSHpy. The format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-14
+
+First version published on PyPI (as `dshpy`), with online documentation. All tutorials now run on data distributed with DSHpy, and the SLS analysis selects the exposure times as documented.
+
 ### Changed
 
 - The package is published as `dshpy` (the name `DSH` is taken on PyPI): `pip install dshpy`, `pip install "dshpy[all]"`. It is still imported as `DSH`. With an editable install, reinstall it once (`pip uninstall DSH`, then `pip install -e .`).
@@ -175,6 +179,7 @@ The tag `v1.1` is the commit of 2026-11-30 that made the package. The changes ma
 
 Versions 0.0.1 (2020-05-28) to 1.0 (2023-06-09) were not tagged: their numbers were set in `setup.py`. See the git history.
 
-[Unreleased]: https://github.com/steaime/DSHpy/compare/v1.2...HEAD
+[Unreleased]: https://github.com/steaime/DSHpy/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/steaime/DSHpy/releases/tag/v1.2.1
 [1.2]: https://github.com/steaime/DSHpy/releases/tag/v1.2
 [1.1]: https://github.com/steaime/DSHpy/releases/tag/v1.1
