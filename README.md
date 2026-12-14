@@ -1,5 +1,7 @@
 # DSHpy
 [![tests](https://github.com/steaime/DSHpy/actions/workflows/tests.yml/badge.svg)](https://github.com/steaime/DSHpy/actions/workflows/tests.yml)
+[![docs](https://readthedocs.org/projects/dshpy/badge/?version=latest)](https://dshpy.readthedocs.io)
+[![PyPI](https://img.shields.io/pypi/v/dshpy)](https://pypi.org/project/dshpy/)
 
  DSHpy is a python package developed to analyze Dynamic Speckle Holography (DSH) videos, as illustrated in: S. Aime, M. Sabato, L. Xiao, and D. A. Weitz, *Dynamic Speckle Holography*, [Phys. Rev. Lett. **127**, 088003 (2021)](https://doi.org/10.1103/PhysRevLett.127.088003).
 
@@ -7,12 +9,18 @@
  In addition, it uses the correlation values to compute maps of decay rates (velocities of flows, relaxation rates) and of out-of-plane displacements.
  It also processes small angle light scattering (SALS) and dynamic light scattering (DLS) data.
 
+ Documentation, with the API reference and the tutorials: [dshpy.readthedocs.io](https://dshpy.readthedocs.io).
+
 ## Installation
- DSHpy requires Python 3.9 or newer. From a clone of this repository (`-e` installs it in editable mode, so that changes to the code are picked up without reinstalling):
+ DSHpy requires Python 3.9 or newer. From version 1.2.1 on, it is published on PyPI as `dshpy` (the package is still imported as `DSH`):
+```
+python -m pip install dshpy
+```
+ To work on the code, install it from a clone of this repository instead (`-e` installs it in editable mode, so that changes to the code are picked up without reinstalling):
 ```
 python -m pip install -e .
 ```
- Some features need optional packages, installed with `pip install -e ".[<extra>]"`:
+ Some features need optional packages, installed with `pip install "dshpy[<extra>]"` (or `pip install -e ".[<extra>]"` from a clone):
 
 | Extra | Packages | Needed for |
 |---|---|---|
@@ -20,6 +28,7 @@ python -m pip install -e .
 | `dls` | cvxpy | `DLSfuncs`: CONTIN-like inversion |
 | `all` | all of the above | |
 | `test` | pytest | running the test suite (see `tests/README.md`) |
+| `docs` | sphinx, myst-nb, furo | building the documentation (`docs`) |
 
  Installing the package also installs two commands: `dsh-corrmaps` (batch correlation, rate and ratio maps, see `DSH/config/serial_corrmap_config.ini`) and `dsh-sals` (batch SALS analysis, see `DSH/config/SALS_config.ini`).
 
@@ -158,9 +167,9 @@ logging.getLogger('DSH').setLevel(logging.DEBUG) # more details from DSHpy only
  and mention the version of DSHpy that you used (`DSH.__version__`). The citation is also in [CITATION.cff](CITATION.cff), from which GitHub generates the "Cite this repository" entry of this page.
 
 ## Development
- Changes between versions are listed in [CHANGELOG.md](CHANGELOG.md), planned work in [ROADMAP.md](ROADMAP.md). To run the tests, install the package with `pip install -e ".[test]"` and run `python -m pytest` (see [tests/README.md](tests/README.md)); GitHub Actions runs them on Linux, Windows and macOS for every pull request. Bugs and questions: [GitHub issues](https://github.com/steaime/DSHpy/issues).
+ Changes between versions are listed in [CHANGELOG.md](CHANGELOG.md), planned work in [ROADMAP.md](ROADMAP.md). How to set up the code, run the tests, the tutorials and the linter, and release a version: [CONTRIBUTING.md](CONTRIBUTING.md). GitHub Actions runs the tests on Linux, Windows and macOS, and the tutorials, for every pull request. Bugs and questions: [GitHub issues](https://github.com/steaime/DSHpy/issues).
 
- Each version is a git tag `v<version>` (`v1.1`, `v1.2`, ...): `pip install git+https://github.com/steaime/DSHpy@v1.2` installs that version, and `git diff v1.1 v1.2` shows what changed. To release a version, set it and its date in `DSH/__init__.py`, `CITATION.cff` and `CHANGELOG.md`, merge into master, then tag the merge commit and push the tag (`git tag -a v1.3 -m "DSHpy 1.3"`, `git push origin v1.3`): the workflow `.github/workflows/release.yml` checks that the four agree, builds the sdist and wheel, and creates the GitHub release, with the notes of that version from the changelog.
+ Each version is a git tag `v<version>` (`v1.1`, `v1.2`, ...): `pip install git+https://github.com/steaime/DSHpy@v1.2` installs that version, and `git diff v1.1 v1.2` shows what changed.
 
 ## License
  DSHpy is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version (SPDX: `GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full text.

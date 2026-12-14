@@ -44,8 +44,8 @@ def ImportOptional(module, package, extra, feature):
         return importlib.import_module(module)
     except ImportError as err:
         raise ImportError('{0} needs the optional package {1}, which is not installed. '
-                          'Install it with: pip install {1} (or install DSH with the "{2}" extra, '
-                          'pip install "DSH[{2}]")'.format(feature, package, extra)) from err
+                          'Install it with: pip install {1} (or install DSHpy with the "{2}" extra, '
+                          'pip install "dshpy[{2}]")'.format(feature, package, extra)) from err
 
 
 class IntegerOverflowWarning(RuntimeWarning):

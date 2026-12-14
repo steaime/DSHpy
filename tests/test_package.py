@@ -78,7 +78,7 @@ def test_log_records_come_from_module_loggers(caplog):
 
 def test_import_optional_error_message():
     with pytest.raises(ImportError, match=r'Foo\(\) needs the optional package nosuchpkg.*'
-                                          r'pip install nosuchpkg.*DSH\[postproc\]'):
+                                          r'pip install nosuchpkg.*dshpy\[postproc\]'):
         sf.ImportOptional('DSH_no_such_module', 'nosuchpkg', 'postproc', 'Foo()')
     assert sf.ImportOptional('DSH.Config', 'DSH', '', '') is Config
 
@@ -104,5 +104,5 @@ def test_image_convolve_without_astropy_uses_scipy(monkeypatch, caplog):
 
 def test_pseudo_contin_without_cvxpy(monkeypatch):
     monkeypatch.setitem(sys.modules, 'cvxpy', None)
-    with pytest.raises(ImportError, match=r'pseudo_contin\(\).*cvxpy.*DSH\[dls\]'):
+    with pytest.raises(ImportError, match=r'pseudo_contin\(\).*cvxpy.*dshpy\[dls\]'):
         DLSfuncs.pseudo_contin({})

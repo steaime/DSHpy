@@ -4,8 +4,16 @@ Notable changes to DSHpy. The format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Changed
+
+- The package is published as `dshpy` (the name `DSH` is taken on PyPI): `pip install dshpy`, `pip install "dshpy[all]"`. It is still imported as `DSH`. With an editable install, reinstall it once (`pip uninstall DSH`, then `pip install -e .`).
+
 ### Added
 
+- Documentation built with Sphinx (`docs`, published on [dshpy.readthedocs.io](https://dshpy.readthedocs.io)): API reference from the docstrings, tutorials with their outputs, changelog. Optional dependency group `docs`.
+- GitHub Actions also runs every tutorial (with `nbmake`) and builds the documentation, for every pull request and once a week. Dependabot proposes updates of the actions used by the workflows.
+- `CONTRIBUTING.md`: setup, checks, coding style, changelog, deprecations, tutorial data and releases. Issue templates for bug reports and feature requests.
+- Package metadata: development status, supported Python versions, links to the documentation and the changelog. The linter also reports unused imports and variables (ruff rules F401, F841).
 - Tutorial 5: sample data for the SLS part, in `tutorials/data/SALS_test` (`MI_SLS.raw`: one sweep of 40 exposure times, 1 pixel out of 3 of the original images). The whole tutorial now runs as it is. These images have no photodiode readings and no background measurements: background correction is still shown on synthetic images only.
 
 ### Fixed
