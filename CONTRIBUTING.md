@@ -75,9 +75,10 @@ how much the results differ from those of the original images.
    git tag -a v1.3 -m "DSHpy 1.3"
    git push origin refs/tags/v1.3
    ```
-   (`refs/tags/` is needed when a branch has the same name as the tag, as the branch `v1.2`.)
+   (`refs/tags/` makes sure that the tag is pushed, even if a branch has the same name.)
 3. The tag runs `.github/workflows/release.yml`: it checks that the tag, the version and the dates agree, builds
    the sdist and wheel, creates the GitHub release with the notes of the version from the changelog, and
-   publishes the package on PyPI. Zenodo archives the release and gives it a DOI.
+   publishes the package on PyPI. Zenodo archives the release and gives it a DOI of its own. The DOI in
+   `CITATION.cff` and in the README covers all versions: it does not change.
 
 If the date changes before the tag is pushed, change it in both `CITATION.cff` and `CHANGELOG.md`.

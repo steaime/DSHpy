@@ -1,7 +1,8 @@
 cff-version: 1.2.0
 message: >-
   If you use DSHpy, please cite the article below. To make your analysis
-  reproducible, please also mention the version of DSHpy that you used.
+  reproducible, please also mention the version of DSHpy that you used: each
+  version has its own DOI on Zenodo, listed on the page of the DOI below.
 title: "DSHpy: analysis of Dynamic Speckle Holography videos"
 type: software
 authors:
@@ -10,6 +11,7 @@ authors:
     orcid: "https://orcid.org/0000-0002-0357-6983"
 version: "1.2.1"
 date-released: "2026-12-14"
+doi: "10.5281/zenodo.25191795"
 license: GPL-3.0-or-later
 repository-code: "https://github.com/steaime/DSHpy"
 abstract: >-
