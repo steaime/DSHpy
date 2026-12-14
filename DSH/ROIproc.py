@@ -1269,7 +1269,7 @@ def LoadFromConfig(ConfigParams, runAnalysis=True, outputSubfolder='reproc'):
             ROImetadata['coord_names'] = ROInames
             logger.debug('ROIproc.LoadFromConfig: ROI coordinates has shape {0} (coordinate names: {1})'.format(ROIcoords.shape, ROInames))
         else:
-            ROIcoords, ROInames, NormFact, ROIbb = None, None, None, None
+            ROIcoords, ROInames = None, None
             logger.info('ROIproc.LoadFromConfig: No ROIcoord file: ROI coordinates will be automatically generated')
     else:
         ROImasks = None

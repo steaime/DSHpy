@@ -70,6 +70,9 @@ instance/
 
 # Sphinx documentation
 docs/_build/
+# written by docs/conf.py at each build: API pages, copies of the tutorials
+docs/generated/
+docs/tutorials/
 
 # PyBuilder
 target/

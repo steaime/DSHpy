@@ -107,3 +107,34 @@ jobs:
         with:
           name: dist
           path: dist/
+
+  tutorials:
+    name: tutorials
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # dls extra (cvxpy): CONTIN inversion of tutorial 7
+      - run: python -m pip install ".[dls]" nbmake
+      # Each notebook runs in its folder, in alphabetical order (tutorial 6 reads the results of tutorial 4),
+      # and fails if one of its cells raises an error. The notebooks themselves are not modified
+      - run: pytest --nbmake --nbmake-timeout=1200 tutorials/
+
+  docs:
+    name: documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ".[docs]"
+      # Same build as Read the Docs (.readthedocs.yaml). Warnings (e.g. of docstrings that do not follow the
+      # numpy format) are reported but do not fail the build
+      - run: python -m sphinx -b html --keep-going docs docs/_build/html
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docs
+          path: docs/_build/html/

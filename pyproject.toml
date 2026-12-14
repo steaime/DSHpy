@@ -4,7 +4,8 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "DSH"
+# Name on PyPI ("DSH" is taken there): the package is still imported as DSH
+name = "dshpy"
 dynamic = ["version"]
 description = "Analyze speckle fields, compute correlations, derive motion maps (Dynamic Speckle Holography)"
 readme = "README.md"
@@ -13,9 +14,17 @@ license-files = ["LICENSE"]
 authors = [{name = "Stefano Aime", email = "stefano.aime@espci.fr"}]
 keywords = ["speckle", "dynamic speckle holography", "light scattering", "DLS", "SALS", "image correlation"]
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Physics",
     "Topic :: Scientific/Engineering :: Image Processing",
 ]
@@ -36,6 +45,8 @@ postproc = ["astropy", "scikit-image"]
 dls = ["cvxpy"]
 all = ["astropy", "scikit-image", "cvxpy"]
 test = ["pytest"]
+# Documentation (docs/, built by Read the Docs)
+docs = ["sphinx>=7", "myst-nb>=1", "furo"]
 
 [project.scripts]
 dsh-corrmaps = "DSH.serial_corrmap_calc:main"
@@ -43,8 +54,10 @@ dsh-sals = "DSH.serial_SALSanalysis:main"
 
 [project.urls]
 Homepage = "https://github.com/steaime/DSHpy"
+Documentation = "https://dshpy.readthedocs.io"
 Source = "https://github.com/steaime/DSHpy"
 Issues = "https://github.com/steaime/DSHpy/issues"
+Changelog = "https://github.com/steaime/DSHpy/blob/master/CHANGELOG.md"
 
 [tool.setuptools]
 packages = ["DSH"]
@@ -64,6 +77,6 @@ target-version = "py39"
 include = ["DSH/**/*.py", "tests/**/*.py"]
 
 [tool.ruff.lint]
-# Rules that catch bugs: syntax errors, undefined names, invalid comparisons, ...
-# Style rules can be enabled gradually.
-select = ["E9", "F63", "F7", "F82"]
+# Rules that catch bugs: syntax errors, undefined names, invalid comparisons, ..., and unused imports
+# and variables (F401, F841). Style rules (E, W) are not enabled: they would conflict with the style of the code.
+select = ["E9", "F63", "F7", "F82", "F401", "F841"]

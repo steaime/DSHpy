@@ -59,10 +59,10 @@ jobs:
           --title "DSHpy ${GITHUB_REF_NAME#v}" --notes-file release_notes.md
 
   pypi:
-    # Publishing on PyPI is off until it is set up:
-    # 1. the name "DSH" is taken on PyPI (by another project): set a free one in pyproject.toml, e.g. name = "dshpy"
-    #    (the package is still imported as DSH)
-    # 2. on pypi.org, add a "pending trusted publisher" for that name: owner steaime, repository DSHpy,
+    # Publishing on PyPI is off until it is set up (name on PyPI: dshpy, see pyproject.toml; the package is
+    # still imported as DSH):
+    # 1. on pypi.org, sign in (two-factor authentication required)
+    # 2. on pypi.org, add a "pending trusted publisher" for dshpy: owner steaime, repository DSHpy,
     #    workflow release.yml, environment pypi
     # 3. in the settings of this repository: create the environment "pypi", and the variable PUBLISH_PYPI = true
     name: publish on PyPI
