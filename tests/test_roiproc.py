@@ -449,6 +449,22 @@ def test_exposure_time_correction_factor(write_mifile):
     np.testing.assert_allclose(proc.GetExptimes(corr=False), [0.1, 1.0, 10.0])
 
 
+def test_find_best_exptimes_below_threshold(write_mifile):
+    """Regression: up to version 1.2, FindBestExptimes() selected the shortest exposure time exceeding
+    MaxSafeAvgIntensity, instead of the longest one not exceeding it"""
+    mi = write_mifile(np.ones((3, 8, 8), dtype=np.float32))
+    proc = RP.ROIproc(mi, None, expTimes=[0.1, 1.0, 10.0])
+    assert proc.MaxSafeAvgIntensity == 30
+    # [time, exposure time, ROI]: ROI 0 crosses the threshold, ROI 1 always exceeds it, ROI 2 never does,
+    # ROI 3 reaches it exactly
+    raw = np.array([[[5, 40, 1, 10], [20, 80, 2, 30], [60, 160, 4, 90]]], dtype=float)
+    best, best_idx = proc.FindBestExptimes(raw, normExptime=False)
+    np.testing.assert_array_equal(best_idx, [[1, 0, 2, 1]])
+    np.testing.assert_array_equal(best, [[20, 40, 4, 30]])
+    best, _ = proc.FindBestExptimes(raw)
+    np.testing.assert_allclose(best, [[20 / 1.0, 40 / 0.1, 4 / 10.0, 30 / 1.0]])
+
+
 # ---------------------------------------------------------------- ROI labels
 
 def _three_roi_labels(shape=(10, 12), empty_middle=False):
