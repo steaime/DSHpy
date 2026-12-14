@@ -4,6 +4,10 @@ Notable changes to DSHpy. The format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Added
+
+- DOI of DSHpy on Zenodo, common to all versions ([10.5281/zenodo.25191795](https://doi.org/10.5281/zenodo.25191795)), in `CITATION.cff` and in the README, with a badge.
+
 ## [1.2.1] - 2026-12-14
 
 First version published on PyPI (as `dshpy`), with online documentation. All tutorials now run on data distributed with DSHpy, and the SLS analysis selects the exposure times as documented.

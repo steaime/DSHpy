@@ -2,6 +2,7 @@
 [![tests](https://github.com/steaime/DSHpy/actions/workflows/tests.yml/badge.svg)](https://github.com/steaime/DSHpy/actions/workflows/tests.yml)
 [![docs](https://readthedocs.org/projects/dshpy/badge/?version=latest)](https://dshpy.readthedocs.io)
 [![PyPI](https://img.shields.io/pypi/v/dshpy)](https://pypi.org/project/dshpy/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25191795.svg)](https://doi.org/10.5281/zenodo.25191795)
 
  DSHpy is a python package developed to analyze Dynamic Speckle Holography (DSH) videos, as illustrated in: S. Aime, M. Sabato, L. Xiao, and D. A. Weitz, *Dynamic Speckle Holography*, [Phys. Rev. Lett. **127**, 088003 (2021)](https://doi.org/10.1103/PhysRevLett.127.088003).
 
@@ -164,7 +165,7 @@ logging.getLogger('DSH').setLevel(logging.DEBUG) # more details from DSHpy only
   doi     = {10.1103/PhysRevLett.127.088003}
 }
 ```
- and mention the version of DSHpy that you used (`DSH.__version__`). The citation is also in [CITATION.cff](CITATION.cff), from which GitHub generates the "Cite this repository" entry of this page.
+ and mention the version of DSHpy that you used (`DSH.__version__`). DSHpy is archived on Zenodo, [doi:10.5281/zenodo.25191795](https://doi.org/10.5281/zenodo.25191795): this DOI covers all versions, and each version has its own DOI, listed on that page. The citation is also in [CITATION.cff](CITATION.cff), from which GitHub generates the "Cite this repository" entry of this page.
 
 ## Development
  Changes between versions are listed in [CHANGELOG.md](CHANGELOG.md), planned work in [ROADMAP.md](ROADMAP.md). How to set up the code, run the tests, the tutorials and the linter, and release a version: [CONTRIBUTING.md](CONTRIBUTING.md). GitHub Actions runs the tests on Linux, Windows and macOS, and the tutorials, for every pull request. Bugs and questions: [GitHub issues](https://github.com/steaime/DSHpy/issues).
