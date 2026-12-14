@@ -2054,7 +2054,10 @@ class ROIproc():
             
     def FindBestExptimes(self, AverageIntensities, normExptime=True, CorrExptime=True, debug_logfile=None):
         '''
-        Find best exposure times based on ROI-averaged intensities
+        Find best exposure times based on ROI-averaged intensities: for each ROI and time, the longest exposure time
+        whose raw intensity does not exceed self.MaxSafeAvgIntensity (the shortest one if they all exceed it).
+        Intensities are assumed to increase with exposure time.
+        Up to version 1.2, the shortest exposure time exceeding self.MaxSafeAvgIntensity was selected instead
         
         Parameters
         ----------
@@ -2083,10 +2086,11 @@ class ROIproc():
             debug_logfile.write('\nNow bisecting raw average intensities ({0} times, {1} exptimes, {2} ROIs) with threshold value {3}'.format(*AverageIntensities.shape, self.MaxSafeAvgIntensity))
         
         for idx, val in np.ndenumerate(ROIavgs_best):
-            BestExptime_Idx[idx] = min(bisect.bisect(AverageIntensities[idx[0], :, idx[1]], self.MaxSafeAvgIntensity), len(self.expTimes)-1)
+            # bisect.bisect() returns the number of exposure times not exceeding the threshold
+            BestExptime_Idx[idx] = max(bisect.bisect(AverageIntensities[idx[0], :, idx[1]], self.MaxSafeAvgIntensity) - 1, 0)
             ROIavgs_best[idx] = AverageIntensities[idx[0], BestExptime_Idx[idx], idx[1]]
             if debug_logfile is not None:
-                debug_logfile.write('\n{0}: bisect returned {1} (value: {2})'.format(idx, BestExptime_Idx[idx], ROIavgs_best[idx]))
+                debug_logfile.write('\n{0}: best exposure time {1} (value: {2})'.format(idx, BestExptime_Idx[idx], ROIavgs_best[idx]))
                 if BestExptime_Idx[idx]>0:
                     debug_logfile.write('. Smaller exptime ({0}) has raw intensity {1}'.format(BestExptime_Idx[idx]-1, AverageIntensities[idx[0], BestExptime_Idx[idx]-1, idx[1]]))
                 if BestExptime_Idx[idx]<AverageIntensities.shape[1]-1:

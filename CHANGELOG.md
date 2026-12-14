@@ -2,6 +2,16 @@
 
 Notable changes to DSHpy. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Tutorial 5: sample data for the SLS part, in `tutorials/data/SALS_test` (`MI_SLS.raw`: one sweep of 40 exposure times, 1 pixel out of 3 of the original images). The whole tutorial now runs as it is. These images have no photodiode readings and no background measurements: background correction is still shown on synthetic images only.
+
+### Fixed
+
+- `ROIproc.FindBestExptimes()`, and so `doSLS()` and `doDLS()` of `ROIproc` and `SALS`, selected for each ROI the shortest exposure time whose average intensity exceeds `MaxSafeAvgIntensity`, instead of the longest one that does not exceed it, as documented. SLS intensities now come from one exposure time shorter, wherever the threshold is crossed.
+
 ## [1.2] - 2026-12-14
 
 The analysis of decay rates is restructured (`CorrModels`, `RateMaps`, `RatioMaps`), plotting moves to one module (`Plotter`), every analysis folder gets a log, and the core modules are faster. There is no backward compatibility with 1.1: scripts using `VelMaps`, `NonAffMaps`, `CorrDecay`, `z_profile` or `beta` must be updated (see Changed and Removed, and tutorial 3). 1.2 is also the first version with the changes of 1.1 marked with a pull request (#2 to #7), merged after the tag `v1.1`.
@@ -157,5 +167,6 @@ The tag `v1.1` is the commit of 2026-11-30 that made the package. The changes ma
 
 Versions 0.0.1 (2020-05-28) to 1.0 (2023-06-09) were not tagged: their numbers were set in `setup.py`. See the git history.
 
+[Unreleased]: https://github.com/steaime/DSHpy/compare/v1.2...HEAD
 [1.2]: https://github.com/steaime/DSHpy/releases/tag/v1.2
 [1.1]: https://github.com/steaime/DSHpy/releases/tag/v1.1

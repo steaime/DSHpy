@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Raw images and masks (MIfile, ReadBinary): never convert line ends, even if no zero byte is found
+*.raw binary
